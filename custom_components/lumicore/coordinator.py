@@ -183,6 +183,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         # Only while `/ws` is connected.
         self._live: _Live | None = None
         self._complete = asyncio.Event()
+        self._new_layout_at = -math.inf
 
         # Between a change and the end of `SETTLE_TIME`, messages are kept in `_live` only.
         self._changing = False
@@ -301,6 +302,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         """Follow the messages of `/ws`, and read next to it what they do not bring."""
         self._live = _Live()
         self._complete.clear()
+        self._new_layout_at = -math.inf
         self._outdated.clear()
         try:
             async with aclosing(self.client.listen()) as messages, asyncio.TaskGroup() as tasks:
@@ -329,13 +331,14 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     self._show(telemetry=message)
                     self._show_live()  # it can be what a change waits for
             case _:
-                if (
-                    isinstance(message, SegmentCount)
-                    and message.count != self._live.count
-                    and self._connected
+                if isinstance(message, SegmentCount) and self._live.count not in (
+                    None,
+                    message.count,
                 ):
-                    # The other segments of the new layout follow.
-                    self._settle(SETTLE_TIME if self._held else LAYOUT_TIME)
+                    # The segments of the new layout follow.
+                    self._new_layout_at = self.hass.loop.time()
+                    if self._connected:
+                        self._settle(SETTLE_TIME if self._held else LAYOUT_TIME)
                 self._live = self._live.heard(message)
                 if self._live.parts():
                     self._complete.set()
@@ -369,12 +372,17 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             return {key: getattr(self.data, key) for key in ("state", "segments", "relays")}
         try:
             async with asyncio.timeout(START_TIMEOUT):
-                while self._live is None or not (parts := self._live.parts()):
-                    self._complete.clear()
-                    await self._complete.wait()
+                while True:
+                    ready_in = self._new_layout_at + LAYOUT_TIME - self.hass.loop.time()
+                    if ready_in > 0:
+                        await asyncio.sleep(ready_in)
+                    elif self._live and (parts := self._live.parts()):
+                        return parts
+                    else:
+                        self._complete.clear()
+                        await self._complete.wait()
         except TimeoutError:
             raise CannotConnect("the live connection did not bring the whole state") from None
-        return parts
 
     async def _keep_lists(self, info: DeviceInfo) -> None:
         """Read the lists once the state is there, and again what has changed."""

@@ -32,7 +32,7 @@ from custom_components.lumicore.client import (
     UnsupportedFirmware,
 )
 from custom_components.lumicore.const import DOMAIN
-from custom_components.lumicore.coordinator import LumicoreCoordinator
+from custom_components.lumicore.coordinator import LumicoreCoordinator, LumicoreData
 
 from .conftest import DEVICE_ID, FakeState, idle, segment, setup, wait
 
@@ -178,6 +178,50 @@ async def test_layout_changes_while_starting(
     await setup(hass, entry)
     await finishing
     assert [each.name for each in entry.runtime_data.data.segments] == ["", "Late"]
+
+
+@pytest.mark.parametrize("again", [False, True])
+async def test_smaller_layout_while_starting(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: AsyncMock,
+    device: FakeState,
+    again: bool,
+) -> None:
+    """The segments that stay do not show with their old values, also after a lost connection."""
+    device.segments = (segment(0), segment(1))
+    if again:
+        await setup(hass, entry)
+        await device.live.send(CannotConnect("silent"))
+    changed = segment(0, brightness=9)
+    late: list[asyncio.Task[None]] = []
+
+    async def finish() -> None:
+        await asyncio.sleep(module.LAYOUT_TIME / 4)
+        await device.live.send(changed)
+
+    async def get_presets() -> tuple[Preset, ...]:
+        await device.live.send(SegmentCount(1))
+        late.append(asyncio.create_task(finish()))
+        return ()
+
+    client.get_presets.side_effect = get_presets
+    started = []
+
+    def start(self: LumicoreCoordinator, data: LumicoreData) -> None:
+        started.append(data.segments)
+        original(self, data)
+
+    original = LumicoreCoordinator._start
+    with patch.object(LumicoreCoordinator, "_start", start):
+        if again:
+            entry.runtime_data.async_connect_now()
+            await asyncio.sleep(module.LAYOUT_TIME * 1.5)
+        else:
+            await setup(hass, entry)
+    await asyncio.gather(*late)
+    assert started == [(changed,)]
+    assert entry.runtime_data.data.segments == (changed,)
 
 
 async def test_effect_changes_while_starting(

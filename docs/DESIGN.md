@@ -203,6 +203,7 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 - **Older messages.** One that was sent before a change can arrive after the answer to it. So during a request and for 0.5 s after it, messages about state, segments and relays wait, and then the last one of each counts:
   the device sends every change within 0.2 s, also those of others. If nothing at all has arrived in that time, the answer stays until the next message, at most 2 s later with telemetry.
   Then `/ws` counts, not the answer: when somebody undoes a change at once, the device sends nothing, because its last message is true again.
+  One case is left: if the device has no memory for the message of a segment for more than 0.5 s, but for others, the old state shows until it comes.
 - **Schemas** are read at the first use of an effect, and again only if its `hash` changes. The segment shows its new effect together with the schema, or the palette would be unavailable for a moment.
   An effect that is not in the list yet waits for the `changed` that brings the list.
 - **A list or a schema that the device could not send** is tried again after 30 s, and the old list stays until then. A schema that is refused for another reason than a busy device waits for a new `hash` or connection.

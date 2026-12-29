@@ -42,3 +42,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS
+    runs-on: ubuntu-latest
+    steps:
+      # Without a checkout: it reads the pushed branch, or the one of a pull request, from GitHub.
+      - uses: hacs/action@main
+        with:
+          category: integration
+          comment: false

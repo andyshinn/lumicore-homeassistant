@@ -1,8 +1,10 @@
 {
   "domain": "lumicore",
   "name": "Lumicore",
+  "categories": ["lighting.led_strips_controllers"],
   "codeowners": ["@andyshinn"],
   "config_flow": true,
+  "connectivity": ["network"],
   "documentation": "https://github.com/andyshinn/lumicore-homeassistant",
   "integration_type": "device",
   "iot_class": "local_push",

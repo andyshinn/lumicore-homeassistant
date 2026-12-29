@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Lumicore</title>
+  <!-- An L from one bent strip of LEDs, on the dark surface that light always has in the app.
+       The PNG files of the integration are made from this by scripts/make-icons.sh. -->
+  <defs>
+    <radialGradient id="g0"><stop offset=".3" stop-color="#b03cf0" stop-opacity=".55"/><stop offset=".6" stop-color="#b03cf0" stop-opacity=".2"/><stop offset="1" stop-color="#b03cf0" stop-opacity="0"/></radialGradient>
+    <radialGradient id="g1"><stop offset=".3" stop-color="#e0389f" stop-opacity=".55"/><stop offset=".6" stop-color="#e0389f" stop-opacity=".2"/><stop offset="1" stop-color="#e0389f" stop-opacity="0"/></radialGradient>
+    <radialGradient id="g2"><stop offset=".3" stop-color="#f43f5e" stop-opacity=".55"/><stop offset=".6" stop-color="#f43f5e" stop-opacity=".2"/><stop offset="1" stop-color="#f43f5e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="g3"><stop offset=".3" stop-color="#f9632a" stop-opacity=".55"/><stop offset=".6" stop-color="#f9632a" stop-opacity=".2"/><stop offset="1" stop-color="#f9632a" stop-opacity="0"/></radialGradient>
+    <radialGradient id="g4"><stop offset=".3" stop-color="#fb8b3c" stop-opacity=".55"/><stop offset=".6" stop-color="#fb8b3c" stop-opacity=".2"/><stop offset="1" stop-color="#fb8b3c" stop-opacity="0"/></radialGradient>
+    <radialGradient id="g5"><stop offset=".3" stop-color="#fdc04e" stop-opacity=".55"/><stop offset=".6" stop-color="#fdc04e" stop-opacity=".2"/><stop offset="1" stop-color="#fdc04e" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#111114"/>
+  <circle cx="154" cy="103" r="100" fill="url(#g0)"/>
+  <circle cx="154" cy="205" r="100" fill="url(#g1)"/>
+  <circle cx="154" cy="307" r="100" fill="url(#g2)"/>
+  <circle cx="154" cy="409" r="100" fill="url(#g3)"/>
+  <circle cx="256" cy="409" r="100" fill="url(#g4)"/>
+  <circle cx="358" cy="409" r="100" fill="url(#g5)"/>
+  <circle cx="154" cy="103" r="41" fill="#b03cf0"/>
+  <circle cx="154" cy="205" r="41" fill="#e0389f"/>
+  <circle cx="154" cy="307" r="41" fill="#f43f5e"/>
+  <circle cx="154" cy="409" r="41" fill="#f9632a"/>
+  <circle cx="256" cy="409" r="41" fill="#fb8b3c"/>
+  <circle cx="358" cy="409" r="41" fill="#fdc04e"/>
+</svg>

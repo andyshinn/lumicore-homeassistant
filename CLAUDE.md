@@ -13,9 +13,15 @@ uv sync                    # Python 3.14, Home Assistant and the tools
 uv run pytest              # some tests: uv run pytest tests/test_init.py -k retry
 uv run mypy                # strict, also for the tests
 uv run ruff check && uv run ruff format --check
+scripts/dev-ha.sh          # Home Assistant with this integration, to try things by hand
+scripts/make-icons.sh      # after a change of docs/brand/icon.svg
 ```
 
-CI runs the same, and the tests also with the oldest Home Assistant that is supported.
+CI runs the checks too, the tests also with the oldest Home Assistant that is supported, and `hassfest` and HACS.
+
+`scripts/dev-ha.sh` listens on http://127.0.0.1:8124 (`LUMICORE_HA_PORT`), user and password `dev`, until Ctrl+C. What you set up stays in `.dev-ha`,
+which git ignores; `--fresh` starts over. It finds real devices in the network. For one that is not real, run
+`uv run python -m tests.fake_device` and add its address. It has an own Python environment in there, so what Home Assistant installs does not touch `.venv`.
 
 ## Layout
 

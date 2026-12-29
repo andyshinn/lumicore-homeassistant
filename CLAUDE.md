@@ -1,0 +1,32 @@
+# CLAUDE.md
+
+A Home Assistant integration for Lumicore LED controllers.
+
+`docs/DESIGN.md` is the source of truth for entities, behaviour and milestones. Read the sections you touch, and
+update it when a decision changes. The firmware is in `andyshinn/lumicore`: §6 of its `docs/DESIGN.md` is the API, and
+`components/lc_http/src/http_api.cpp` is the code behind it.
+
+## Commands
+
+```bash
+uv sync                    # Python 3.14, Home Assistant and the tools
+uv run pytest              # some tests: uv run pytest tests/test_init.py -k retry
+uv run mypy                # strict, also for the tests
+uv run ruff check && uv run ruff format --check
+```
+
+CI runs the same, and the tests also with the oldest Home Assistant that is supported.
+
+## Layout
+
+- `custom_components/lumicore/client/`: the only code that speaks to a device. It never imports `homeassistant`
+- `custom_components/lumicore/coordinator.py`: the state of a device, and the only way for entities to change it
+- `custom_components/lumicore/entity.py`: base classes, with the unique IDs
+- `custom_components/lumicore/translations/en.json`: all texts. There is no `strings.json`
+- `tests/conftest.py`: a mocked client with the state of a device
+
+## Rules
+
+- Home Assistant changes fast. Look at the installed one in `.venv`, and at integrations in it such as `wled`, instead of relying on memory.
+- The device is small. One request at a time, and never read the parameters of effects that do not run.
+- Test boards are shared: use `scripts/with-board.sh` of the firmware, and brightness at 40 or lower.

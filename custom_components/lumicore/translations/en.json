@@ -1,0 +1,76 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Enter the address of a Lumicore device. Devices that announce themselves on the network are found without it.",
+        "data": { "host": "Host", "port": "Port" },
+        "data_description": {
+          "host": "The IP address or host name, such as lumicore.local.",
+          "port": "80, unless something in between changes it."
+        }
+      },
+      "zeroconf_confirm": { "description": "Do you want to add {name} at {host}?" },
+      "reconfigure": {
+        "description": "Enter the new address of {name}.",
+        "data": { "host": "Host", "port": "Port" },
+        "data_description": {
+          "host": "The IP address or host name, such as lumicore.local.",
+          "port": "80, unless something in between changes it."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No Lumicore device answered at this address.",
+      "unsupported_firmware": "The firmware of this device is too old. Update it first.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This device is already set up.",
+      "cannot_connect": "The device does not answer.",
+      "reconfigure_successful": "The address was changed.",
+      "unique_id_mismatch": "Another Lumicore device answers at this address.",
+      "unsupported_firmware": "The firmware of this device is too old. Update it first."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "effect_problem": { "name": "Effect problem" },
+      "power_limited": { "name": "Power limit active" }
+    },
+    "light": { "segment": { "name": "Segment {number}" } },
+    "select": {
+      "palette": { "name": "Palette" },
+      "segment_palette": { "name": "{segment} palette" }
+    },
+    "sensor": {
+      "estimated_current": { "name": "Estimated current" },
+      "fps": { "name": "Frame rate" },
+      "free_heap": { "name": "Free memory" },
+      "last_restart": { "name": "Last restart" }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": { "message": "The device did not answer: {error}" },
+    "choose_segment": { "message": "{name} has several segments. Choose the light of one of them." },
+    "refused": { "message": "The device refused this: {error}" },
+    "unknown_effect": { "message": "The device has no effect {effect}." }
+  },
+  "services": {
+    "set_effect": {
+      "name": "Set effect",
+      "description": "Chooses an effect and sets its parameters.",
+      "fields": {
+        "effect": {
+          "name": "Effect",
+          "description": "Name or slug. Without it, the parameters are for the effect that runs."
+        },
+        "params": {
+          "name": "Parameters",
+          "description": "Values by the keys of the parameters. All others get their defaults with a new effect, and stay as they are otherwise."
+        },
+        "transition": { "name": "Transition", "description": "How long the change takes." }
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+[project]
+name = "lumicore-homeassistant"
+version = "0.0.0"
+description = "Lumicore LED controllers in Home Assistant"
+requires-python = ">=3.14.2"
+
+[dependency-groups]
+dev = [
+  "mypy",
+  "pytest-homeassistant",
+  "ruff",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Home Assistant installs its httpx alias before respx may be imported.
+addopts = "-p no:respx"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["ASYNC", "B", "C4", "E", "F", "I", "PT", "RET", "RUF", "SIM", "UP", "W"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["custom_components", "tests"]
+
+[[tool.mypy.overrides]]
+module = "pytest_homeassistant.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+# The state of a config entry changes between two asserts.
+disable_error_code = ["comparison-overlap"]

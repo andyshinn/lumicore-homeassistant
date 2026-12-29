@@ -1,0 +1,271 @@
+# Lumicore for Home Assistant — Design
+
+**First written:** 2026-12-28
+**Status:** H0 to H3 are being written at the same time, on the base of §7.
+**Goal:** Lumicore LED controllers in Home Assistant, found by themselves, with lights, effects, presets and relays
+that work like those of any other light. No cloud, no token, no YAML.
+
+The firmware is in `andyshinn/lumicore`. Its `docs/DESIGN.md` is the source of truth for device behaviour and the HTTP
+API; "FW §n" refers to that file. "HA" is Home Assistant.
+
+Claims marked **(unverified)** are assumptions that a milestone must confirm.
+
+---
+
+## 1. Decisions
+
+All were agreed with the user on 2026-12-28.
+
+| # | Decision | Rationale |
+|---|---|---|
+| D1 | **A custom integration, not an app.** Installed from HA's Marketplace, which was HACS until HA 2026.11. | Devices and entities come from integrations. Apps (once "add-ons") are programs next to HA, and need HA OS. |
+| D2 | **A public GitHub repository from the start.** The user tries it first, as a custom repository; the catalogue comes later. | The Marketplace installs only from public repositories. |
+| D3 | **No token in the first version.** So no firmware install, restart, device config or script upload. | Light, presets and relays are open (FW D10). Pairing (FW §6.9) is not built. |
+| D4 | **Live over `/ws`**, with HTTP for changes and lists. | Changes from the app or CLI show within a moment. |
+| D5 | **The device light always exists.** With one segment it has everything. With several it keeps power and overall brightness, and each segment gets a light. | An automation for on/off and brightness survives a new layout. |
+| D6 | **The firmware gets power and brightness for each segment**, and the design assumes them. | Otherwise a segment cannot be a light (§8). |
+| D7 | **Choosing a colour selects the effect Solid** and sets its colour. | It is the only built-in effect with a colour. |
+| D8 | **Presets are scenes.** | The firmware does not remember which preset is active (FW §6.7), and a scene has no state either. |
+| D9 | **Palettes are selects, manual relays are switches.** | |
+| D10 | **Effect parameters are set with an action**, not with entities. | They change with the effect, so most entities would be unavailable most of the time. |
+| D11 | **Telemetry sensors are off by default** and written less often than they arrive. | Telemetry comes every 2 s, which would fill HA's database. |
+| D12 | **The device client is a module in this repository** without any import from HA. It becomes a PyPI package only for a move into HA itself. | One release per change. HA core requires a library on PyPI. |
+| D13 | **Turning on a segment while the device is off lights only that segment** (§4.3). | Otherwise the whole strip lights up for one segment. |
+| D14 | **A preset also turns the device on.** | A scene that shows nothing looks broken. The firmware itself leaves power alone. |
+| D15 | **Oldest HA: 2026.11.** | The first with the Marketplace, and there are no users of older ones to keep. |
+| D16 | **No code for older firmware.** A device without the fields of §8 is refused, with a message that says to update it. | There is no firmware release yet, so nobody has an older one. |
+| D17 | **MIT licence, domain `lumicore`.** | Same as the firmware and the CLI. No integration in HA or in the default list of HACS has this domain (2026-12-28). |
+
+### 1.1 Not in the first version
+
+- With the token, after pairing exists: firmware updates (`update` entity), restart, reauthentication.
+- Identify: the firmware cannot do it over HTTP yet (§8).
+- Editing segment layouts, saving presets, palettes and scripts. The app and the CLI do that.
+- Entities for effect parameters, and a dashboard card.
+- Keeping several devices in step. HA's light groups send one request to each.
+
+---
+
+## 2. What the user sees
+
+One HA device for each Lumicore device, with its name, chip and firmware version.
+
+| Entity | When | Unique ID | Default |
+|---|---|---|---|
+| `light` device | Always | `<id>` | On |
+| `light` segment | For each segment, if there are several | `<id>_segment_<n>` | On |
+| `select` palette | For each segment | `<id>_segment_<n>_palette` | On |
+| `scene` preset | For each preset | `<id>_preset_<name>` | On |
+| `switch` relay | For each relay in `manual` mode | `<id>_relay_<n>` | On |
+| `binary_sensor` effect problem | Always, diagnostic | `<id>_effect_problem` | On |
+| `binary_sensor` power limit active | Always, diagnostic | `<id>_power_limited` | Off |
+| `sensor` estimated current, frame rate, free memory, last restart | Always, diagnostic | `<id>_<key>` | Off |
+
+- `<id>` is the factory MAC (FW §6.1), so entities stay when the device is renamed or gets another address.
+- **Names.** The device light has the name of the device. A segment has its own name from the firmware, or "Segment 1" for index 0 if that is empty.
+- **Relays that follow the light** have no entity: the light is their switch. `light` or `manual` is in `mode` of `GET /relays`.
+- **Effect problem** is on while a segment has an `error`. The text and the segment are attributes, because a failed script only looks like a dark strip.
+
+### 2.1 Entities that come and go
+
+Presets, segments and relays can change at any time, also from the app.
+
+- **New ones appear at once**, without a reload.
+- **A deleted preset** is removed from HA. A renamed one is a new scene, because the name is its identity (FW §6.7).
+- **A segment that is gone** stays, but is unavailable. A preset can change the layout, so it may be back in an hour, and
+  removing the entity would lose its area and name in HA. After a reload the user can delete it by hand.
+- **From one segment to several**, the colour and effects move from the device light to the new segment lights.
+  An automation that sets a colour or an effect on the device light then has to name a segment. The documentation says so.
+
+---
+
+## 3. Setup
+
+- **Discovery.** The manifest asks for `_lumicore._tcp.local.`. `id` from the TXT records is the unique ID of the config entry. The user confirms, and
+  nothing else is asked.
+- **By address**, for networks without mDNS. The `id` comes from `GET /info`.
+- **Before an entry is made**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS. `api` in the TXT records must be `/api/v1`.
+- **A new address** that mDNS announces for a known `id` is checked the same way, then stored, and the entry reloads.
+- **Reconfigure** changes the address by hand. A device with another `id` is refused.
+- **One entry per device.** The entry has host, port and `id`, and no secrets.
+
+---
+
+## 4. Lights
+
+Colour mode is `rgb`. Transitions and effects are supported.
+
+### 4.1 State
+
+| HA | Device light, one segment | Device light, several | Segment light |
+|---|---|---|---|
+| On | The device and the segment are on, and neither brightness is 0 | The device is on, its brightness is not 0, and at least one segment is on | The device and the segment are on, and neither brightness is 0 |
+| Brightness | Of the device | Of the device | Of the segment |
+| Effect list | All effects | None | All effects |
+| Colour mode while on | `rgb` with Solid, otherwise `brightness` | `brightness` | `rgb` with Solid, otherwise `brightness` |
+
+- **Several segments:** the device light supports only `brightness`, without a colour or effects.
+- **Colour mode during an effect.** HA allows `brightness` for a light with colours while an effect runs, and also `rgb`. So Solid can be in the effect list like any other.
+- **Effect names** are those of the catalogue. If two effects have the same name, both get their slug: "Fire (my-fire)".
+- **RGBW strips** are `rgb` too. Scripts draw RGB, and the firmware moves the common part to white (FW §4.4).
+- **Colour temperature** works in actions and voice commands: HA turns it into a colour for lights without that mode. The dialog of the light shows no slider for it.
+- **With one segment**, its own brightness is not visible in HA, and one that is not 255 makes the strip darker than HA says. The app shows it.
+
+### 4.2 Turning on and changing
+
+`turn_on` becomes at most two requests: `PATCH /segments/{n}` for effect, colour and the values of the segment, then `PATCH /state` for those of the device.
+In this order a dark strip never shows its old effect first.
+
+- **A colour** sends `{"effect": "solid", "params": {"color": "#rrggbb"}}`. If Solid runs already, its taper stays, because selecting the current effect only applies the values (FW §3.9).
+- **An effect** sends only the effect, which starts with its defaults.
+- **Both in one call:** the effect counts, and the colour only if that effect is Solid.
+- **Neither:** the strip comes back as it was.
+- **On while the brightness is 0:** without a brightness in the call, the last one above 0 is sent, or 128 if HA knows none.
+- **Transition:** seconds become `transition_ms`, at most 60000. Without one the field is missing, so the settings of the device apply (FW §5.6).
+- **The answer to a request is the new state** in HA, without waiting for `/ws`. It is what `GET` would say.
+
+`turn_off` sends `on: false`, for the device or the segment. It never changes the brightness.
+
+### 4.3 Device and segments together
+
+- **The device light turns on** and all segments are off: they are all turned on, or nothing would light up.
+- **A segment turns on** while the device is off: first the others are turned off, then this one is turned on, then the device. Two segments that are turned on in one action both light up, because requests of
+  one device wait for each other, and at the second one the device is on already.
+  The price: which segments were on before is forgotten.
+- **The last segment turns off:** the device stays on in the firmware, but its light shows off (§4.1). Relays that follow the light switch off then too, like for a device that is off.
+
+---
+
+## 5. The other entities
+
+**Palette.** The select sets the first parameter of type `Palette` in the schema of the running effect, and is unavailable if there is none, as with Solid. Options are the names of
+the palettes, with the slug behind a name that exists twice. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
+Reading it needs much memory on the device (FW §3.9), so never for the whole list.
+
+**Presets.** `scene.turn_on` calls `POST /presets/{name}/apply`, with the transition if there is one, then turns the device on if it is off (D14). The answer has the new segments.
+A damaged preset, with `segments` null, is unavailable.
+
+**Relays.** The switch shows `target`, the requested state, and not `on`: during a delay of up to 60 s it would otherwise jump back.
+
+**Telemetry.** Values are written at most every 30 s. The last restart is a time, computed from `uptime_s`, and only changes if it moves by more than a minute.
+
+### 5.1 Action `lumicore.set_effect`
+
+For effect parameters in automations. The target is a light of this integration.
+
+```yaml
+action: lumicore.set_effect
+target:
+  entity_id: light.shelf
+data:
+  effect: flow
+  params:
+    speed: 60
+    palette: ocean
+  transition: 3
+```
+
+- `effect` is a name or a slug. Without it, `params` are for the effect that runs, and all others keep their values.
+- The light is turned on, as with `turn_on`.
+- The device checks the values. Its message, such as the one for `params.speed`, is the error in HA.
+- With several segments the device light is refused, with a message that says to choose a segment.
+
+---
+
+## 6. Connection
+
+The device is small: one server task, few sockets, 4 places for `/ws`. HA takes one of them for good.
+
+**Start.** `GET /info` checks the `id`. Then `/ws` connects, and brings state, segments and relays by itself. Then `/config` (for the device name, and it is open to read),
+`/effects`, `/palettes` and `/presets`, one after the other. After a lost connection all of it happens again.
+
+**While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
+
+**Requests** go one at a time per device, with these rules:
+
+| Case | What happens |
+|---|---|
+| 503 `busy` or `out_of_memory` | Nothing has changed. Tried again up to 3 times, with growing pauses |
+| The connection breaks during a change | Not repeated: it may have been made. An error in HA, and `/ws` shows what is true |
+| Another error of the device | An error in HA with the message of the device |
+| A redirect | Refused |
+| A list that breaks off | An error, never a shorter list |
+
+**Losing it.** Telemetry comes every 2 s, so 10 s of silence mean that the connection is gone, and it is made again.
+
+- All entities are unavailable until it is back. HA's log has one line when it goes and one when it returns.
+- New attempts wait 1 s, then longer, up to 30 s. mDNS announcing the device starts one at once.
+- A firmware update looks the same: the device is silent for about half a minute, then restarts.
+
+**No place on `/ws`** (close code 1013): HA polls `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Entities work, without telemetry.
+
+**Security.** Everything is plain HTTP in the local network, and this version neither has nor sends a secret. Texts from the device, such as names, are shown as text only.
+The diagnostics that a user can download leave out `id`, network name, addresses and hostname.
+
+---
+
+## 7. Code
+
+```
+custom_components/lumicore/
+  __init__.py  manifest.json  translations/en.json  icons.json  services.yaml
+  config_flow.py  coordinator.py  entity.py  diagnostics.py
+  light.py  select.py  scene.py  switch.py  sensor.py  binary_sensor.py
+  brand/icon.png
+  client/            # no import from homeassistant
+tests/
+  conftest.py        # a mocked client with the state of a device, for the tests of entities
+  fake_device.py     # an aiohttp server with the firmware's API, for the tests of the client
+hacs.json  README.md  LICENSE  docs/DESIGN.md
+```
+
+- **`client/`** has the only HTTP and WebSocket code. It gets HA's shared aiohttp session, uses typed dataclasses, and raises its own errors.
+- **`coordinator.py`** has one `DataUpdateCoordinator` per device. It owns the connection of §6, and hands every change to the entities with `async_set_updated_data`.
+  Its `data` is never changed, only replaced. Entities change the device only through its methods, and hold its `lock` for an action of several requests (§4.3).
+- **Unique IDs** are made in `entity.py` from the keys of §2.
+- **Texts** are in `translations/en.json`: `strings.json` is only for integrations in HA itself.
+- **The manifest** has `integration_type: device`, `iot_class: local_push`, no `requirements`, and a `version`, which custom integrations need.
+- **Rules of HA** to follow from the start, though only integrations in HA itself must: the [quality scale](https://contributors.home-assistant.io/core/quality-scale/rules/) up to Gold,
+  where it applies, and strict typing. It makes a later move into HA cheap.
+- HA checks action data with `probatio`, and the constants for lights are in `LightServiceArgument`. Both exist since 2026.11.0.
+
+**Tests** use HA's own `pytest-homeassistant`, whose version is that of HA, and Python 3.14. (`pytest-homeassistant-custom-component` ended in November 2026.) The fake device follows the one of the CLI (`internal/apitest`). The same requests also run against a real board, to
+see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI. Boards are shared: `scripts/with-board.sh` of the firmware.
+
+**CI:** ruff, mypy, pytest with the oldest and the newest HA, HA's `hassfest`, and the HACS check.
+
+**Releases** are GitHub releases, not only tags, because the Marketplace takes the version from the latest one. `hacs.json` has the oldest HA version.
+
+---
+
+## 8. What the firmware must add
+
+| # | Change | For | State (2026-12-28) |
+|---|---|---|---|
+| F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | Built on `bb/add-a-solid-effect-thr_w2rx4pthxm`, not merged. Nobody has looked at it on a strip yet |
+| F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | Built on `bb/segment-power-and-brightness-thr_vi3hvxjvd4`, not merged and not tried on a strip |
+| F3 | **A first release** | So that others can use this | None yet |
+| F4 | **Identify over HTTP**: the blink exists in the firmware, but no route starts it | A button, later | Not planned |
+| F5 | **Pairing** (`POST /pair`) | Updates, restart, later | Designed |
+
+F1 and F2 are needed on the board that H1 and H2 are tried with. F3 is needed before anybody but the user can use it.
+
+---
+
+## 9. Milestones
+
+| # | Name | Work | Done when |
+|---|---|---|---|
+| H0 | Client | Repository, CI, `client/`, fake device | The same requests pass against the fake device and a real board |
+| H1 | One light | Setup, connection, device light with one segment | Found by HA without typing. A change in the CLI shows in HA, and power, brightness, colour, effect and transition work from HA |
+| H2 | Segments | Segment lights, palettes, presets | A preset that changes the layout changes the lights in HA, without a reload |
+| H3 | The rest | Relays, action, sensors, diagnostics, README | The user has used it for a week, over restarts of HA, router and device |
+| H4 | Public | First release here, after that of the firmware. Later the Marketplace's catalogue | Somebody else installs it with only the README |
+
+---
+
+## 10. Open questions
+
+- **What the user wants to do with it first:** voice, schedules, sensors or dashboards. It decides what gets polished in H1 to H3.
+- **Segment identity.** It is the index, so after a new layout "Segment 2" can be another place on the strip. The firmware has nothing better.
+- **Relay identity** is the index too. After a change of the relay list a switch can control another relay, which matters more than for a light.

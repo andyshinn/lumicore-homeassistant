@@ -278,7 +278,7 @@ see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI (`te
 
 | # | Change | For | State (2026-12-28) |
 |---|---|---|---|
-| F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | Built on `bb/add-a-solid-effect-thr_w2rx4pthxm`, not merged. Nobody has looked at it on a strip yet |
+| F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | Merged into the local `main` of the firmware (4074e4d), not pushed |
 | F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | Built on `bb/segment-power-and-brightness-thr_vi3hvxjvd4`, not merged and not tried on a strip |
 | F3 | **A first release** | So that others can use this | None yet |
 | F4 | **Identify over HTTP**: the blink exists in the firmware, but no route starts it | A button, later | Not planned |

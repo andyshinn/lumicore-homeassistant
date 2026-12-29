@@ -83,7 +83,7 @@ class Board:
         for pause in (0.1, 1, 2, 0):
             try:
                 status, value = await self.send(method, path, body)
-            except (ClientError, OSError) as err:
+            except (ClientError, OSError, ValueError) as err:  # also an answer without JSON
                 problem = f"{method} {path}: {err!r}"
             else:
                 if status in (200, 204, also):
@@ -174,7 +174,8 @@ async def test_put_back(socket_enabled: None) -> None:
 
         fake.save_preset(board.preset)
         _in_use(fake)
-        fake.next(fakes.refuse(500, "save_failed"))
+        # An answer without JSON is tried again, and one that says no is not.
+        fake.next(fakes.answer(500, "no JSON"), fakes.refuse(500, "save_failed"))
         assert len(await board.put_back(state, back)) == 1
         assert fake.state == state
         assert not fake.presets

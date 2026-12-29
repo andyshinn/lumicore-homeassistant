@@ -144,7 +144,7 @@ In this order a dark strip never shows its old effect first.
 ## 5. The other entities
 
 **Palette.** The select sets the first parameter of type `Palette` in the schema of the running effect, and is unavailable if there is none, as with Solid. Options are the names of
-the palettes, with the slug behind a name that exists twice. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
+the palettes, with the slug behind a name that exists twice, or that is "unknown" or "unavailable", which HA uses for states. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
 Reading it needs much memory on the device (FW §3.9), so never for the whole list.
 A palette that is not in the list, such as a deleted one, shows as unknown, and another one can be chosen. Choosing one does not turn anything on.
 

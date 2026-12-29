@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -77,9 +78,14 @@ class LumicorePalette(LumicoreSegmentEntity, SelectEntity):
         return super().available and self._key is not None
 
     @property
+    def _slugs(self) -> dict[str, str]:
+        """The slug of each palette by its name. The name is the state, where two words are taken."""
+        return options(self.coordinator.data.palettes, reserved=(STATE_UNKNOWN, STATE_UNAVAILABLE))
+
+    @property
     def options(self) -> list[str]:
         """The names of all palettes."""
-        return list(options(self.coordinator.data.palettes))
+        return list(self._slugs)
 
     @property
     def current_option(self) -> str | None:
@@ -87,12 +93,11 @@ class LumicorePalette(LumicoreSegmentEntity, SelectEntity):
         if (segment := self.segment) is None or (key := self._key) is None:
             return None
         current = segment.params.get(key)
-        names = options(self.coordinator.data.palettes)
-        return next((name for name, slug in names.items() if slug == current), None)
+        return next((name for name, slug in self._slugs.items() if slug == current), None)
 
     async def async_select_option(self, option: str) -> None:
         """Set the parameter, and leave the others as they are."""
-        slug = options(self.coordinator.data.palettes)[option]
+        slug = self._slugs[option]
         async with self.coordinator.lock:
             # An action before this one may have changed the effect or the layout.
             if (key := self._key) is None:

@@ -81,6 +81,22 @@ async def test_same_name(
     assert client.set_segment.await_args.kwargs["params"] == {"palette": "mine"}
 
 
+@pytest.mark.parametrize("word", [STATE_UNKNOWN, STATE_UNAVAILABLE])
+async def test_name_with_a_meaning(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: AsyncMock,
+    device: FakeState,
+    word: str,
+) -> None:
+    """A palette with a word of Home Assistant as its name does not look like a problem."""
+    device.palettes = (*device.palettes, Palette(slug="mine", name=word))
+    await setup(hass, entry)
+    await choose(hass, ENTITY, f"{word} (mine)")
+    assert client.set_segment.await_args.kwargs["params"] == {"palette": "mine"}
+    assert state(hass) == f"{word} (mine)"
+
+
 @pytest.mark.parametrize("palette", ["deleted", None, ["heat"]])
 async def test_palette_that_is_not_listed(
     hass: HomeAssistant,

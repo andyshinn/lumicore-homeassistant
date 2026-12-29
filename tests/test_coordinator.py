@@ -20,6 +20,7 @@ from custom_components.lumicore.client import (
     BadAnswer,
     CannotConnect,
     Changed,
+    DeviceInfo,
     Effect,
     EffectSchema,
     LiveFull,
@@ -765,6 +766,36 @@ async def test_another_device_later(
     await wait(hass, 1.1)
     assert coordinator.connection == "lost"
     assert device.live.attempts == 1
+
+
+async def test_refresh_finds_another_device(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """Then `/ws` does not count any more either, whatever it brings."""
+    right = device.info
+    device.info = replace(right, id="ffffffffffff")
+
+    async def get_info() -> DeviceInfo:
+        # It is there when the refresh ends, so it comes before the connection does.
+        device.live._messages.put_nowait(TELEMETRY)
+        return device.info
+
+    client.get_info.side_effect = get_info
+    await coordinator.async_refresh()
+    await idle()
+    assert coordinator.connection == "lost"
+    assert not coordinator.last_update_success
+    async with coordinator.lock:
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_set_state(brightness=7)
+    client.set_state.assert_not_called()
+
+    device.info = right
+    await wait(hass, 1.1)
+    assert coordinator.connection == "live"
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=7)
+    assert coordinator.data.state.brightness == 7
 
 
 async def test_lost_while_a_change_is_made(

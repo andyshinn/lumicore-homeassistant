@@ -309,10 +309,19 @@ def _missing(fake: Any, real: Any, where: str) -> list[str]:
         ]
     if isinstance(fake, list) and isinstance(real, list):
         return _missing(fake[0], real[0], f"{where}[0]") if fake and real else []
-    # Null: none now, such as an error.
-    if fake is None or real is None or type(fake) is type(real):
+    # A number without decimals is an int. Null: none now, such as an error.
+    kinds = [float if type(value) is int else type(value) for value in (fake, real)]
+    if fake is None or real is None or kinds[0] is kinds[1]:
         return []
     return [f"{where} is {type(real)}"]
+
+
+def test_missing() -> None:
+    """A whole number is a number, and a bool is none."""
+    assert not _missing({"fps": 59.99982}, {"fps": 60}, "")
+    assert not _missing({"fps": 60}, {"fps": 59.99982, "more": 1}, "")
+    assert _missing({"fps": 59.99982}, {"fps": True}, "") == [".fps is <class 'bool'>"]
+    assert _missing({"fps": 59.99982}, {}, "") == [".fps"]
 
 
 async def test_changes(board: Board) -> None:

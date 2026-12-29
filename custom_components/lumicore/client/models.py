@@ -6,6 +6,7 @@ has the wrong type.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Self
@@ -27,10 +28,11 @@ def _get[T](data: Json, key: str, kind: type[T]) -> T:
 
 def _get_number(data: Json, key: str) -> float:
     """A number that can have decimals. The device leaves them out if they are 0."""
-    try:
-        return _get(data, key, float)
-    except BadAnswer:
-        return _get(data, key, int)
+    if isinstance(data, Mapping) and isinstance(value := data.get(key), float):
+        if math.isfinite(value):
+            return value
+        raise BadAnswer(f"{key} is not finite")
+    return _get(data, key, int)
 
 
 def _get_optional[T](data: Json, key: str, kind: type[T]) -> T | None:

@@ -193,6 +193,8 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         self._first: asyncio.Future[None] = hass.loop.create_future()
         self._connected = False
         self._connected_at = -math.inf
+        self._stranger = False
+        """Whether another device gave the last answer to `_identify()`."""
         self._announced = asyncio.Event()
 
         # Only while `/ws` is connected.
@@ -319,7 +321,9 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     async def _identify(self) -> DeviceInfo:
         """Anybody can have the address by now, so check who answers."""
         info = await self.client.get_info()
-        if info.id != self.config_entry.unique_id:
+        self._stranger = info.id != self.config_entry.unique_id
+        if self._stranger:
+            self._work.set()  # ends `/ws`, if a refresh has found it out
             raise WrongDevice("another device answers at this address")
         return info
 
@@ -428,6 +432,8 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 async with asyncio.timeout(READ_AGAIN_AFTER if again else None):
                     await self._work.wait()
             self._work.clear()
+            if self._stranger:
+                raise WrongDevice("another device answers at this address")
             for path in [path for path in _LISTS if path in self._outdated]:
                 self._outdated.discard(path)
                 key, method = _LISTS[path]
@@ -645,7 +651,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         An action can wait while the connection is lost, and then another device can have the
         address. Between a wrong answer to `_identify()` and `_lost()`, nothing else runs.
         """
-        return self._connected and self.last_update_success
+        return self._connected and self.last_update_success and not self._stranger
 
     async def _call[**P, T](
         self, method: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs

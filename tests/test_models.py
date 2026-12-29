@@ -73,5 +73,6 @@ def test_frame_rate(fps: float) -> None:
     light = {"fps": fps, "estimated_ma": 169, "limited": False}
     telemetry = {"heap": {"free": 1}, "uptime_s": 2, "light": light}
     assert Telemetry.from_json(telemetry).fps == fps
-    with pytest.raises(BadAnswer):
-        Telemetry.from_json({**telemetry, "light": {**light, "fps": True}})
+    for wrong in (True, None, "60", float("inf"), float("nan")):
+        with pytest.raises(BadAnswer):
+            Telemetry.from_json({**telemetry, "light": {**light, "fps": wrong}})

@@ -53,6 +53,8 @@ POLLS = 6
 """How often to poll before `/ws` is tried again."""
 READ_AGAIN_AFTER = 30
 """Seconds until a list or a schema is read again that the device could not send."""
+LAYOUT_TIME = 0.2
+"""Seconds after a new number of segments in which the segments themselves arrive."""
 SETTLE_TIME = 0.5
 """Seconds after a change in which `/ws` can still bring what was true before it. The device sends
 a change within 0.2 s (its DESIGN.md §6.8)."""
@@ -129,10 +131,6 @@ class _Live:
         }
 
 
-def _by_index(segments: Iterable[Segment]) -> dict[int, Segment]:
-    return {segment.index: segment for segment in segments}
-
-
 def _translation(err: LumicoreError) -> dict[str, Any]:
     """The arguments of an exception that Home Assistant shows."""
     match err:
@@ -188,6 +186,10 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         # Between a change and the end of `SETTLE_TIME`, messages are kept in `_live` only.
         self._changing = False
         self._settling: CALLBACK_TYPE | None = None
+        # What `/ws` had said before the last change. Until it says anything more, the answer
+        # counts. Answers are never put into `_live`: if somebody undoes a change at once, the
+        # device sends nothing, because the last message is true again.
+        self._before: _Live | None = None
 
         # What has to be read again.
         self._outdated: set[str] = set()
@@ -324,7 +326,15 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 self._live = replace(self._live, telemetry=message)
                 if self.data_or_none is not None:
                     self._show(telemetry=message)
+                    self._show_live()  # it can be what a change waits for
             case _:
+                if (
+                    isinstance(message, SegmentCount)
+                    and message.count != self._live.count
+                    and self._connected
+                ):
+                    # The other segments of the new layout follow.
+                    self._settle(SETTLE_TIME if self._held else LAYOUT_TIME)
                 self._live = self._live.heard(message)
                 if self._live.parts():
                     self._complete.set()
@@ -344,25 +354,38 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     @property
     def _held(self) -> bool:
-        """Whether messages can be older than the answer to a change."""
-        return self._changing or self._settling is not None
+        """Whether what `/ws` has said can be older than what HA shows, or half of a layout."""
+        return (
+            self._changing
+            or self._settling is not None
+            or (self._before is not None and self._live is self._before)
+        )
+
+    async def _whole_state(self) -> dict[str, Any]:
+        """Wait until all of it is there. While messages do not count, it is what HA shows."""
+        if self._held:
+            # Only after polling or a short loss. `_show_live()` follows.
+            return {key: getattr(self.data, key) for key in ("state", "segments", "relays")}
+        try:
+            async with asyncio.timeout(START_TIMEOUT):
+                while self._live is None or not (parts := self._live.parts()):
+                    self._complete.clear()
+                    await self._complete.wait()
+        except TimeoutError:
+            raise CannotConnect("the live connection did not bring the whole state") from None
+        return parts
 
     async def _keep_lists(self, info: DeviceInfo) -> None:
         """Read the lists once the state is there, and again what has changed."""
-        try:
-            async with asyncio.timeout(START_TIMEOUT):
-                await self._complete.wait()
-        except TimeoutError:
-            raise CannotConnect("the live connection did not bring the whole state") from None
+        await self._whole_state()
         lists = await self._read_lists()
+        while True:
+            # The layout and the effects can change during each request.
+            parts = await self._whole_state()
+            if not self._missing_schemas(parts["segments"], lists["effects"]):
+                break
+            await self._read_schemas(parts["segments"], lists["effects"])
         assert self._live is not None
-        parts = self._live.parts() or {}
-        if self._held or not parts:
-            # Only possible after polling. `_show_live()` follows.
-            parts = {key: getattr(self.data, key) for key in ("state", "segments", "relays")}
-        await self._read_schemas(parts["segments"], lists["effects"])
-        if not self._held:
-            parts = self._live.parts() or parts
         self._start(LumicoreData(info=info, **lists, **parts, telemetry=self._live.telemetry))
 
         while True:
@@ -449,18 +472,12 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         lists = await self._read_lists()
         await self._read_schemas(parts["segments"], lists["effects"])
         telemetry = await self.client.get_telemetry() if self._live else None
-        self._answered(
-            before,
-            state=parts["state"],
-            count=len(parts["segments"]),
-            segments=_by_index(parts["segments"]),
-            relays=parts["relays"],
-            telemetry=telemetry,
-        )
-        if self._live:
-            # It has what was just read, or something newer.
-            parts = self._live.parts() or parts
-            telemetry = self._live.telemetry
+        live = self._live
+        if live and not self._held and (heard := live.parts()):
+            # A message that came in the meantime is newer, or a newer one follows.
+            for key in parts:
+                if before is None or getattr(live, key) is not getattr(before, key):
+                    parts[key] = heard[key]
         return self._with_schemas(LumicoreData(info=info, **parts, **lists, telemetry=telemetry))
 
     async def _read_state(self) -> dict[str, Any]:
@@ -527,11 +544,9 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         transition_ms: int | None = None,
     ) -> None:
         """Change power and brightness of the device."""
-        before = self._live
         state = await self._call(
             self.client.set_state(on=on, brightness=brightness, transition_ms=transition_ms)
         )
-        self._answered(before, state=state)
         self._show(state=state)
 
     async def async_set_segment(
@@ -545,7 +560,6 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         transition_ms: int | None = None,
     ) -> None:
         """Change one segment."""
-        before = self._live
         segment = await self._call(
             self.client.set_segment(
                 index,
@@ -556,25 +570,19 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 transition_ms=transition_ms,
             )
         )
-        if before:
-            self._answered(before, segments={**before.segments, index: segment})
         await self._show_segments(
             tuple(segment if old.index == index else old for old in self.data.segments)
         )
 
     async def async_apply_preset(self, name: str, *, transition_ms: int | None = None) -> None:
         """Apply a preset."""
-        before = self._live
         segments = await self._call(self.client.apply_preset(name, transition_ms=transition_ms))
-        self._answered(before, count=len(segments), segments=_by_index(segments))
         await self._show_segments(segments)
 
     async def async_set_relay(self, index: int, on: bool) -> None:
         """Switch a manual relay."""
-        before = self._live
         relay = await self._call(self.client.set_relay(index, on))
         relays = tuple(relay if old.index == index else old for old in self.data.relays)
-        self._answered(before, relays=relays)
         self._show(relays=relays)
 
     async def _show_segments(self, segments: tuple[Segment, ...]) -> None:
@@ -591,24 +599,11 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             self._settle()
             self._work.set()  # one that could not be read is tried again there
 
-    def _answered(self, before: _Live | None, **answers: Any) -> None:
-        """Put answers in the place of messages, but only of those from before the request.
-
-        One that came in the meantime can be from before the change too, but then a newer one
-        follows. If it is from after the change, nothing else follows, so it must stay.
-        """
-        if self._live and before:
-            unheard = {
-                key: value
-                for key, value in answers.items()
-                if getattr(self._live, key) is getattr(before, key)
-            }
-            self._live = replace(self._live, **unheard)
-
     async def _call[T](self, request: Awaitable[T]) -> T:
         """Make a change, and turn its errors into those that Home Assistant shows."""
         assert self.lock.locked(), "hold the lock for the whole action"
         self._changing = True
+        self._before = self._live
         try:
             return await request
         except LumicoreError as err:
@@ -618,8 +613,8 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             self._settle()
 
     @callback
-    def _settle(self) -> None:
-        """Follow `/ws` again when it cannot bring anything from before the change any more."""
+    def _settle(self, seconds: float = SETTLE_TIME) -> None:
+        """Follow `/ws` again after this time."""
 
         @callback
         def settled(_: datetime) -> None:
@@ -631,5 +626,5 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             self._settling = None
         if self._live:
             self._settling = async_call_later(
-                self.hass, SETTLE_TIME, HassJob(settled, cancel_on_shutdown=True)
+                self.hass, seconds, HassJob(settled, cancel_on_shutdown=True)
             )

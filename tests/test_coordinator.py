@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.entity import Entity
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lumicore import coordinator as module
@@ -32,7 +33,6 @@ from custom_components.lumicore.client import (
 )
 from custom_components.lumicore.const import DOMAIN
 from custom_components.lumicore.coordinator import LumicoreCoordinator
-from custom_components.lumicore.entity import LumicoreEntity
 
 from .conftest import DEVICE_ID, FakeState, idle, segment, setup, wait
 
@@ -157,6 +157,48 @@ async def test_changed_while_starting(
     assert client.get_presets.call_count == 1
 
 
+async def test_layout_changes_while_starting(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """The start waits until the new layout is complete."""
+    go_on = asyncio.Event()
+
+    async def get_presets() -> tuple[Preset, ...]:
+        await device.live.send(SegmentCount(2))
+        hass.loop.call_soon(go_on.set)
+        return ()
+
+    async def finish() -> None:
+        await go_on.wait()
+        await idle()
+        await device.live.send(segment(1, name="Late"))
+
+    client.get_presets.side_effect = get_presets
+    finishing = asyncio.create_task(finish())
+    await setup(hass, entry)
+    await finishing
+    assert [each.name for each in entry.runtime_data.data.segments] == ["", "Late"]
+
+
+async def test_effect_changes_while_starting(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """The schema is that of the effect that runs in the end."""
+    read = client.get_effect_schema.side_effect
+
+    async def get_effect_schema(slug: str) -> EffectSchema:
+        if slug == "fire":
+            await device.live.send(segment(0, "flow"))
+        result: EffectSchema = await read(slug)
+        return result
+
+    client.get_effect_schema.side_effect = get_effect_schema
+    await setup(hass, entry)
+    data = entry.runtime_data.data
+    assert data.segments[0].effect == "flow"
+    assert set(data.schemas) == {"flow"}
+
+
 async def test_unload(
     hass: HomeAssistant,
     entry: MockConfigEntry,
@@ -203,19 +245,36 @@ async def test_same_message(coordinator: LumicoreCoordinator, device: FakeState)
     listener.assert_not_called()
 
 
-async def test_number_of_segments(coordinator: LumicoreCoordinator, device: FakeState) -> None:
+async def test_number_of_segments(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
     """Never a layout with only some of the new segments."""
     await device.live.send(SegmentCount(4), segment(2))
+    await wait(hass, 1)
     assert len(coordinator.data.segments) == 2
     await device.live.send(segment(3, name="Last"))
     assert [each.index for each in coordinator.data.segments] == [0, 1, 2, 3]
     await device.live.send(SegmentCount(1))
+    await wait(hass, 1)
     assert [each.index for each in coordinator.data.segments] == [0]
     # One that comes back is not what it was.
     await device.live.send(SegmentCount(2))
+    await wait(hass, 1)
     assert len(coordinator.data.segments) == 1
     await device.live.send(segment(1, name="New"))
     assert coordinator.data.segments[1].name == "New"
+
+
+async def test_smaller_layout_with_changes(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """The segments that stay do not show with their old values."""
+    seen = []
+    coordinator.async_add_listener(lambda: seen.append(coordinator.data.segments))
+    await device.live.send(SegmentCount(1))
+    await device.live.send(segment(0, brightness=9))
+    await wait(hass, 1)
+    assert seen == [(segment(0, brightness=9),)]
 
 
 async def test_changed(
@@ -425,17 +484,28 @@ async def test_newer_message_during_a_change(
     assert coordinator.data.segments[0].brightness == 99
 
 
-async def test_change_without_a_message(
+async def test_answer_stays_until_the_next_message(
     hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
 ) -> None:
-    """The answer stays, also when another segment has a message."""
+    """A device that is slow to send the change does not bring back the old state."""
     async with coordinator.lock:
         await coordinator.async_set_segment(0, brightness=10)
-        await coordinator.async_set_state(brightness=11)
     await wait(hass, 1)
-    await device.live.send(segment(1, brightness=12))
+    assert coordinator.data.segments[0].brightness == 10
+    await device.live.send(segment(0, brightness=10), segment(1, brightness=12))
     assert [each.brightness for each in coordinator.data.segments] == [10, 12]
-    assert coordinator.data.state.brightness == 11
+
+
+async def test_change_that_is_undone_at_once(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """The device sends nothing then, as its last message is true again. Telemetry shows that."""
+    async with coordinator.lock:
+        await coordinator.async_set_segment(0, brightness=10)
+    await wait(hass, 1)
+    assert coordinator.data.segments[0].brightness == 10
+    await device.live.send(TELEMETRY)
+    assert coordinator.data.segments[0].brightness == 255
 
 
 async def test_preset_with_another_layout(
@@ -694,18 +764,17 @@ async def test_poll_does_not_undo_a_change(
 # Entities
 
 
-@pytest.mark.parametrize("shows_telemetry", [False, True])
 async def test_telemetry_is_not_written(
-    coordinator: LumicoreCoordinator, device: FakeState, shows_telemetry: bool
+    coordinator: LumicoreCoordinator, device: FakeState
 ) -> None:
-    """Only entities that show telemetry write their state for it."""
-    entity = LumicoreEntity(coordinator)
-    entity._shows_telemetry = shows_telemetry
-    with patch.object(entity, "async_write_ha_state") as write:
-        coordinator.async_add_listener(entity._handle_coordinator_update)
-        await device.live.send(State(on=True, brightness=3))
-        assert write.call_count == 1
+    """No entity writes its state for telemetry, also not once. Those that show it are off."""
+    with patch.object(Entity, "async_write_ha_state", autospec=True) as write:
         await device.live.send(TELEMETRY)
-        assert write.call_count == 1 + shows_telemetry
+        write.assert_not_called()
+        await device.live.send(State(on=True, brightness=3))
+        write.assert_called()
+        write.reset_mock()
+        await device.live.send(replace(TELEMETRY, uptime_s=4))
+        write.assert_not_called()
         await device.live.send(CannotConnect("silent"))
-        assert write.call_count == 2 + shows_telemetry
+        write.assert_called()

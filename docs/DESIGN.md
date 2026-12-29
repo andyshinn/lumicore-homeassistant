@@ -197,9 +197,10 @@ The device is small: one server task, few sockets, 4 places for `/ws`. HA takes 
 
 **While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
 
-- **A new layout** shows when all of its segments have arrived, never in part.
+- **A new layout** shows when all of its new segments have arrived, and 0.2 s after their number, because segments that stay can have other values too. Unchanged ones are not sent, so nothing says that all have come.
 - **Older messages.** One that was sent before a change can arrive after the answer to it. So during a request and for 0.5 s after it, messages about state, segments and relays wait, and then the last one of each counts:
-  the device sends every change within 0.2 s, also those of others.
+  the device sends every change within 0.2 s, also those of others. If nothing at all has arrived in that time, the answer stays until the next message, at most 2 s later with telemetry.
+  Then `/ws` counts, not the answer: when somebody undoes a change at once, the device sends nothing, because its last message is true again.
 - **Schemas** are read at the first use of an effect, and again only if its `hash` changes. The segment shows its new effect together with the schema, or the palette would be unavailable for a moment.
   An effect that is not in the list yet waits for the `changed` that brings the list.
 - **A list or a schema that the device could not send** is tried again after 30 s, and the old list stays until then. A schema that is refused for another reason than a busy device waits for a new `hash` or connection.

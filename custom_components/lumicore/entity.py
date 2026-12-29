@@ -46,15 +46,21 @@ class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
             sw_version=data.info.version,
         )
 
+    def _update(self) -> tuple[bool, LumicoreData]:
+        """What an entity without telemetry can show."""
+        data = replace(self.coordinator.data, telemetry=None)
+        return self.coordinator.last_update_success, data
+
+    async def async_added_to_hass(self) -> None:
+        """Home Assistant writes the first state right after this."""
+        await super().async_added_to_hass()
+        self._last_update = self._update()
+
     @callback
     def _handle_coordinator_update(self) -> None:
         """Write the state, unless there is only new telemetry and the entity shows none."""
         if not self._shows_telemetry:
-            new = (
-                self.coordinator.last_update_success,
-                replace(self.coordinator.data, telemetry=None),
-            )
-            if new == self._last_update:
+            if (new := self._update()) == self._last_update:
                 return
             self._last_update = new
         super()._handle_coordinator_update()

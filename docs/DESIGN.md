@@ -196,6 +196,8 @@ The device is small: one server task, few sockets, 4 places for `/ws`. HA takes 
 `/effects`, `/palettes` and `/presets`, one after the other, and the schemas of the effects that run. After a lost connection all of it happens again. If something fails, or the state is not complete after 30 s, the attempt has failed.
 
 **While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
+A known message that is wrong ends the connection with an error, because a part of the state would be missing.
+Messages are taken soon, and long work is done elsewhere: the client answers pings only while it waits for the next message, and the device drops who does not answer for 10 s.
 
 - **A new layout** shows when all of its new segments have arrived, and 0.2 s after their number, because segments that stay can have other values too. Unchanged ones are not sent, so nothing says that all have come.
 - **Older messages.** One that was sent before a change can arrive after the answer to it. So during a request and for 0.5 s after it, messages about state, segments and relays wait, and then the last one of each counts:
@@ -215,6 +217,7 @@ The device is small: one server task, few sockets, 4 places for `/ws`. HA takes 
 | Another error of the device | An error in HA with the message of the device |
 | A redirect | Refused |
 | A list that breaks off | An error, never a shorter list |
+| No complete answer after 15 s, or more than 1 MB | An error. Connecting has 5 s |
 
 **Losing it.** Telemetry comes every 2 s, so 10 s of silence mean that the connection is gone, and it is made again.
 
@@ -259,7 +262,7 @@ hacs.json  README.md  LICENSE  docs/DESIGN.md
 - HA checks action data with `probatio`, and the constants for lights are in `LightServiceArgument`. Both exist since 2026.11.0.
 
 **Tests** use HA's own `pytest-homeassistant`, whose version is that of HA, and Python 3.14. (`pytest-homeassistant-custom-component` ended in November 2026.) The fake device follows the one of the CLI (`internal/apitest`). The same requests also run against a real board, to
-see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI. Boards are shared: `scripts/with-board.sh` of the firmware.
+see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI (`tests/test_contract.py`). `uv run python -m tests.fake_device` runs the fake by itself, for a real HA. Boards are shared: `scripts/with-board.sh` of the firmware.
 
 **CI:** ruff, mypy, pytest with the oldest and the newest HA, HA's `hassfest`, and the HACS check.
 

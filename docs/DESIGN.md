@@ -6,8 +6,8 @@
 **Goal:** Lumicore LED controllers in Home Assistant, found by themselves, with lights, effects, presets and relays
 that work like those of any other light. No cloud, no token, no YAML.
 
-The firmware is in `andyshinn/lumicore`. Its `docs/DESIGN.md` is the source of truth for device behaviour and the HTTP
-API; "FW §n" refers to that file. "HA" is Home Assistant.
+The firmware is in `andyshinn/lumicore`. Its `docs/DESIGN.md` is the source of truth for device behaviour; "FW §n" refers to
+that file. The HTTP API is in `api/` of `lumicore-spec`. "HA" is Home Assistant.
 
 Claims marked **(unverified)** are assumptions that a milestone must confirm.
 

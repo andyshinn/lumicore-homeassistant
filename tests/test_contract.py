@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 import pytest_socket
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from custom_components.lumicore.client import (
     ApiError,
@@ -35,10 +35,12 @@ from custom_components.lumicore.client import (
     Telemetry,
 )
 
+from . import fake_device as fakes
 from .fake_device import FakeDevice, Object
 
 REAL = os.environ.get("LUMICORE_TEST_HOST", "")
 BRIGHTNESS = 12
+KEYS = ("name", "start", "length", "on", "brightness", "effect", "params")
 
 
 class Board:
@@ -73,11 +75,63 @@ class Board:
         assert status == 200, value
         return value
 
+    async def insist(
+        self, method: str, path: str, body: str | Object = "", also: int = 200
+    ) -> str | None:
+        """Send something that can be repeated, a few times if needed. Returns what is wrong."""
+        problem = ""
+        for pause in (0.1, 1, 2, 0):
+            try:
+                status, value = await self.send(method, path, body)
+            except (ClientError, OSError) as err:
+                problem = f"{method} {path}: {err!r}"
+            else:
+                if status in (200, 204, also):
+                    return None
+                problem = f"{method} {path}: {status} {value}"
+                if status != 503:
+                    break
+            await asyncio.sleep(pause)
+        return problem
 
-@pytest.fixture
-async def board(socket_enabled: None) -> AsyncGenerator[Board]:
-    """The device, which is put back at the end."""
+    async def put_back(self, state: Object, segments: list[Object]) -> list[str]:
+        """Restore each part, whatever happens to the others. Returns what is wrong."""
+        problems = [
+            await self.insist("PUT", "/segments", {"segments": segments, "transition_ms": 0}),
+            await self.insist(
+                "PATCH", "/state", {"on": state["on"], "brightness": state["brightness"]}
+            ),
+            await self.insist("DELETE", self.preset_path, also=404),
+        ]
+        return [problem for problem in problems if problem]
+
+
+def _parts(layout: Object) -> list[Object]:
+    """What `PUT /segments` needs to restore them."""
+    return [{key: segment[key] for key in KEYS} for segment in layout["segments"]]
+
+
+def _in_use(fake: FakeDevice) -> None:
+    """A device is not always as new."""
+    fake.state |= {"on": False, "brightness": 100}
+    fake.segments[0] |= {
+        "name": "Mine",
+        "on": False,
+        "brightness": 3,
+        "effect": "solid",
+        "params": {"color": "#00ff00", "taper": 3, "ends": "start"},
+    }
+
+
+@pytest.fixture(params=["real"] if REAL else ["new", "in use"])
+async def board(socket_enabled: None, request: pytest.FixtureRequest) -> AsyncGenerator[Board]:
+    """The device at a known start: on and dim, and segment 0 has Fire as it is without changes.
+
+    It is put back at the end.
+    """
     async with FakeDevice() as fake, ClientSession() as session:
+        if request.param == "in use":
+            _in_use(fake)
         host, port = fake.host, fake.port
         if REAL:
             host, _, text = REAL.partition(":")
@@ -88,23 +142,42 @@ async def board(socket_enabled: None) -> AsyncGenerator[Board]:
         layout = await board.get("/segments")
         if any(segment["effect"] is None or "live" in segment for segment in layout["segments"]):
             pytest.skip("a live script runs on this device, or its error is kept")
-        keys = ("name", "start", "length", "on", "brightness", "effect", "params")
-        back = [{key: segment[key] for key in keys} for segment in layout["segments"]]
+        back = _parts(layout)
         try:
-            await board.client.set_state(brightness=BRIGHTNESS, transition_ms=0)
+            await board.client.set_state(on=True, brightness=BRIGHTNESS, transition_ms=0)
+            # Only another effect starts with its defaults.
+            await board.client.set_segment(0, effect="flow", transition_ms=0)
+            await board.client.set_segment(
+                0, on=True, brightness=255, effect="fire", transition_ms=0
+            )
             yield board
         finally:
-            answers = [
-                await board.send("DELETE", board.preset_path),
-                await board.send("PUT", "/segments", {"segments": back, "transition_ms": 0}),
-                await board.send(
-                    "PATCH", "/state", {"on": state["on"], "brightness": state["brightness"]}
-                ),
-            ]
-            assert [status for status, _ in answers[1:]] == [200, 200], answers
-            assert await board.get("/state") == state
-            now = (await board.get("/segments"))["segments"]
-            assert [{key: segment[key] for key in keys} for segment in now] == back
+            assert not await board.put_back(state, back)
+        assert await board.get("/state") == state
+        assert _parts(await board.get("/segments")) == back
+        assert Preset(name=board.preset) not in await board.client.get_presets()
+
+
+@pytest.mark.skipif(bool(REAL), reason="only for the fake device")
+async def test_put_back(socket_enabled: None) -> None:
+    """A shared board gets everything back, also if it is busy or a part fails."""
+    async with FakeDevice() as fake, ClientSession() as session:
+        board = Board(session, fake.host, fake.port)
+        state, back = await board.get("/state"), _parts(await board.get("/segments"))
+        fake.save_preset(board.preset)
+        _in_use(fake)
+        # aiohttp itself repeats a PUT that breaks off once.
+        fake.next(fakes.drop, fakes.drop, fakes.obey, fakes.busy, fakes.obey, fakes.busy)
+        assert await board.put_back(state, back) == []
+        assert (fake.state, _parts({"segments": fake.segments})) == (state, back)
+        assert not fake.presets
+
+        fake.save_preset(board.preset)
+        _in_use(fake)
+        fake.next(fakes.refuse(500, "save_failed"))
+        assert len(await board.put_back(state, back)) == 1
+        assert fake.state == state
+        assert not fake.presets
 
 
 REFUSED = [
@@ -177,7 +250,6 @@ REFUSED = [
 
 async def test_refused(board: Board) -> None:
     """The errors are the same, and nothing changes."""
-    await board.client.set_segment(0, effect="fire", transition_ms=0)
     before = [await board.get(path) for path in ("/state", "/segments")]
     wrong = []
     for method, path, body, status, code, key in REFUSED:

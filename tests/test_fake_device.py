@@ -54,8 +54,10 @@ async def test_presets(device: FakeDevice, client: LumicoreClient) -> None:
     device.presets["Broken"] = {"transition_ms": None, "segments": None}
     solid = {"effect": "solid", "params": {"color": 1, "taper": 7}}
     device.save_preset("Gone", [{"effect": "gone", "params": {}}])
-    device.save_preset("Old", [solid, solid])
-    device.save_preset("Long", [{**solid, "start": 50, "length": 50}])
+    gone = {"effect": "gone", "params": {}}
+    device.save_preset("Old", [solid, gone])
+    beyond = {**gone, "start": 100, "length": 9}
+    device.save_preset("Long", [{**solid, "start": 50, "length": 50}, beyond])
     device.save_preset("Far", [{**solid, "start": 90, "length": 50}])
 
     for name, code in (("Broken", "preset_damaged"), ("Gone", "unknown_effect")):
@@ -63,7 +65,8 @@ async def test_presets(device: FakeDevice, client: LumicoreClient) -> None:
             await client.apply_preset(name)
         assert caught.value.code == code
     await client.set_segment(0, on=False)
-    # Without a layout, on or brightness these stay as they are. A bad value is the default.
+    # Without a layout, on or brightness these stay as they are. A bad value is the default, and an
+    # entry without a segment does not count, whatever its effect is.
     (segment,) = await client.apply_preset("Old")
     assert (segment.on, segment.effect) == (False, "solid")
     assert segment.params == {"color": "#ffa757", "taper": 7, "ends": "both"}

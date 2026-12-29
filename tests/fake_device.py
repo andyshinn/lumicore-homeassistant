@@ -771,18 +771,23 @@ class FakeDevice:
             message = "the preset is damaged, save it again or delete it"
             raise Refusal(500, "preset_damaged", message)
         entries: list[Object] = preset["segments"]
+        # Entries that do not fit are ignored, also if their effect does not exist.
+        if has_layout := "start" in entries[0]:
+            entries = [entry for entry in entries if entry["start"] < self.leds] or [
+                {**entries[0], "start": 0, "length": self.leds}
+            ]
+        else:
+            entries = entries[: len(self.segments)]
         for index, entry in enumerate(entries):
             self._find_effect(entry["effect"], f"segments[{index}].effect", 409)
-        if "start" in entries[0]:
+        if has_layout:
             self.segments = [
-                self._apply(self._place(index, entry), entry)
-                for index, entry in enumerate(entries)
-                if entry["start"] < self.leds
-            ] or [self._apply(self._place(0, {"start": 0, "length": self.leds}), entries[0])]
+                self._apply(self._place(index, entry), entry) for index, entry in enumerate(entries)
+            ]
         else:
-            # What has no entry stays as it is, and an entry without a segment is ignored.
-            for index, (segment, entry) in enumerate(zip(self.segments, entries, strict=False)):
-                self.segments[index] = self._apply(segment, entry)
+            # What has no entry stays as it is.
+            for index, entry in enumerate(entries):
+                self.segments[index] = self._apply(self.segments[index], entry)
         return 200, self._segment_list()
 
     def _place(self, index: int, entry: Object) -> Object:

@@ -47,6 +47,7 @@ DEFAULT_PORT = 80
 _API = "/api/v1"
 # For one try, until the end of the answer. The longest list takes half a second.
 _TIMEOUT = 15.0
+# Also for finding the address.
 _CONNECT_TIMEOUT = 5.0
 _MAX_ANSWER = 1 << 20
 # Before each further try while the device is busy.
@@ -221,7 +222,7 @@ class LumicoreClient:
                 headers=None if data is None else {"Content-Type": "application/json"},
                 allow_redirects=False,
                 raise_for_status=False,
-                timeout=ClientTimeout(total=_TIMEOUT, sock_connect=_CONNECT_TIMEOUT),
+                timeout=ClientTimeout(total=_TIMEOUT, connect=_CONNECT_TIMEOUT),
             ) as response:
                 text = await _read_body(response)
         except TimeoutError as err:

@@ -5,13 +5,15 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import socket
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, TCPConnector, web
+from aiohttp.abc import AbstractResolver, ResolveResult
 
 from custom_components.lumicore.client import (
     ApiError,
@@ -306,6 +308,30 @@ async def test_away(device: FakeDevice, client: LumicoreClient) -> None:
         await client.get_state()
     await device.start()
     await client.get_state()
+
+
+async def test_slow_name(
+    device: FakeDevice, monkeypatch: pytest.MonkeyPatch, socket_enabled: None
+) -> None:
+    """Finding the address counts as connecting, and has less time than the answer."""
+    monkeypatch.setattr(module, "_CONNECT_TIMEOUT", 0.05)
+    monkeypatch.setattr(module, "_TIMEOUT", 5)
+
+    class SlowResolver(AbstractResolver):
+        async def resolve(
+            self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+        ) -> list[ResolveResult]:
+            await asyncio.sleep(10)
+            return []
+
+        async def close(self) -> None:
+            pass
+
+    async with ClientSession(connector=TCPConnector(resolver=SlowResolver())) as session:
+        client = LumicoreClient(session, "shelf.local", device.port)
+        async with asyncio.timeout(1):
+            with pytest.raises(CannotConnect):
+                await client.get_state()
 
 
 @pytest.mark.parametrize("host", ["", "a b", "http://192.0.2.1", "192.0.2.1/x", "user@host"])

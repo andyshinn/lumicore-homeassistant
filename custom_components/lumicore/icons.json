@@ -1,0 +1,22 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "power_limited": { "default": "mdi:flash", "state": { "on": "mdi:flash-alert" } }
+    },
+    "scene": { "preset": { "default": "mdi:creation" } },
+    "select": {
+      "palette": { "default": "mdi:palette" },
+      "segment_palette": { "default": "mdi:palette" }
+    },
+    "sensor": {
+      "fps": { "default": "mdi:speedometer" },
+      "free_heap": { "default": "mdi:memory" }
+    },
+    "switch": {
+      "relay": {
+        "default": "mdi:electric-switch",
+        "state": { "on": "mdi:electric-switch-closed" }
+      }
+    }
+  }
+}

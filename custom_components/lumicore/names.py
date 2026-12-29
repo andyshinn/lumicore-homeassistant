@@ -1,9 +1,9 @@
-"""Names of effects and palettes, as options that a user can choose."""
+"""Names to show: of segments, and of effects and palettes as options."""
 
 from collections import Counter
 from collections.abc import Iterable
 
-from .client import Effect, Palette
+from .client import Effect, Palette, Segment
 
 
 def options(items: Iterable[Effect | Palette], reserved: Iterable[str] = ()) -> dict[str, str]:
@@ -25,3 +25,8 @@ def options(items: Iterable[Effect | Palette], reserved: Iterable[str] = ()) -> 
                 name += f" ({item.slug})"
         result[name] = item.slug
     return result
+
+
+def segment_name(segment: Segment) -> str:
+    """The name of a segment inside of other texts."""
+    return segment.name or f"Segment {segment.index + 1}"

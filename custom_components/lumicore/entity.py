@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from time import monotonic
+
+from homeassistant.const import EntityCategory
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import (
     CONNECTION_NETWORK_MAC,
     DeviceInfo,
@@ -12,6 +16,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .client import Segment
 from .const import DOMAIN
 from .coordinator import LumicoreCoordinator
+
+TELEMETRY_INTERVAL = 30.0
+"""Seconds between two states that differ only in telemetry."""
 
 
 class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
@@ -32,6 +39,35 @@ class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
             model=data.info.chip,
             sw_version=data.info.version,
         )
+
+
+class LumicoreTelemetryEntity(LumicoreEntity):
+    """An entity that shows telemetry. It is written less often than telemetry arrives."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _shows_telemetry = True
+    _written = 0.0
+    _written_kind = (False, False)
+
+    @property
+    def _kind(self) -> tuple[bool, bool]:
+        """What is never written late: whether there is an answer, and telemetry."""
+        return self.available, self.coordinator.data.telemetry is not None
+
+    async def async_added_to_hass(self) -> None:
+        """Home Assistant writes the first state right after this."""
+        await super().async_added_to_hass()
+        self._written, self._written_kind = monotonic(), self._kind
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Write the newest values, if the last ones are old enough."""
+        now, kind = monotonic(), self._kind
+        if kind == self._written_kind and now - self._written < TELEMETRY_INTERVAL:
+            return
+        self._written, self._written_kind = now, kind
+        super()._handle_coordinator_update()
 
 
 class LumicoreSegmentEntity(LumicoreEntity):

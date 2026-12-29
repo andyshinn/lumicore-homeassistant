@@ -53,7 +53,7 @@ class FakeState:
         self.effects = tuple(
             Effect(slug=slug, name=slug.capitalize(), hash=f"hash-{slug}") for slug in SCHEMAS
         )
-        self.palettes = (
+        self.palettes: tuple[Palette, ...] = (
             Palette(slug="heat", name="Heat"),
             Palette(slug="aurora", name="Aurora"),
             Palette(slug="ocean", name="Ocean"),

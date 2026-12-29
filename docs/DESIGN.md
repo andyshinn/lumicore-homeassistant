@@ -64,7 +64,8 @@ One HA device for each Lumicore device, with its name, chip and firmware version
 - `<id>` is the factory MAC (FW §6.1), so entities stay when the device is renamed or gets another address.
 - **Names.** The device light has the name of the device. A segment has its own name from the firmware, or "Segment 1" for index 0 if that is empty.
 - **Relays that follow the light** have no entity: the light is their switch. `light` or `manual` is in `mode` of `GET /relays`.
-- **Effect problem** is on while a segment has an `error`. The text and the segment are attributes, because a failed script only looks like a dark strip.
+- **Effect problem** is on while a segment has an `error`. The attribute `errors` has the name of each such segment and the text, because a failed script only looks like a dark strip.
+- **The select** is called "Palette" with one segment, and "Left palette" or "Segment 2 palette" with several. Names follow those of the device without a reload.
 
 ### 2.1 Entities that come and go
 
@@ -74,6 +75,7 @@ Presets, segments and relays can change at any time, also from the app.
 - **A deleted preset** is removed from HA. A renamed one is a new scene, because the name is its identity (FW §6.7).
 - **A segment that is gone** stays, but is unavailable. A preset can change the layout, so it may be back in an hour, and
   removing the entity would lose its area and name in HA. After a reload the user can delete it by hand.
+- **A relay that is gone, or follows the light now**, is like a segment that is gone: its switch is unavailable, and after a reload the user can delete it.
 - **From one segment to several**, the colour and effects move from the device light to the new segment lights.
   An automation that sets a colour or an effect on the device light then has to name a segment. The documentation says so.
 
@@ -144,13 +146,15 @@ In this order a dark strip never shows its old effect first.
 **Palette.** The select sets the first parameter of type `Palette` in the schema of the running effect, and is unavailable if there is none, as with Solid. Options are the names of
 the palettes, with the slug behind a name that exists twice. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
 Reading it needs much memory on the device (FW §3.9), so never for the whole list.
+A palette that is not in the list, such as a deleted one, shows as unknown, and another one can be chosen. Choosing one does not turn anything on.
 
 **Presets.** `scene.turn_on` calls `POST /presets/{name}/apply`, with the transition if there is one, then turns the device on if it is off (D14). The answer has the new segments.
 A damaged preset, with `segments` null, is unavailable.
 
 **Relays.** The switch shows `target`, the requested state, and not `on`: during a delay of up to 60 s it would otherwise jump back.
 
-**Telemetry.** Values are written at most every 30 s. The last restart is a time, computed from `uptime_s`, and only changes if it moves by more than a minute.
+**Telemetry.** Values are written at most every 30 s, also whether the power limit is active. Only two things are written at once: whether the device answers, and whether there is telemetry.
+Without telemetry the values are unknown. The last restart is a time, computed from `uptime_s` when telemetry arrives, and only changes if it moves by more than a minute.
 
 ### 5.1 Action `lumicore.set_effect`
 

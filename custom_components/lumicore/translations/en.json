@@ -54,6 +54,7 @@
   "exceptions": {
     "cannot_connect": { "message": "The device did not answer: {error}" },
     "choose_segment": { "message": "{name} has several segments. Choose the light of one of them." },
+    "invalid_value": { "message": "One of the values cannot be sent to the device: {error}" },
     "no_palette": { "message": "The effect that runs has no palette." },
     "refused": { "message": "The device refused this: {error}" },
     "segment_gone": {

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,7 +22,7 @@ from homeassistant.util.yaml import load_yaml_dict
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components import lumicore
-from custom_components.lumicore.client import ApiError, CannotConnect, Effect, State
+from custom_components.lumicore.client import ApiError, CannotConnect, Effect, InvalidValue, State
 from custom_components.lumicore.light import parse_color
 
 from .conftest import DEVICE_ID, FakeState, segment, setup
@@ -777,6 +778,12 @@ async def test_set_effect_refused(
     with pytest.raises(HomeAssistantError) as caught:
         await call(hass, "set_effect", DEVICE, params={"speed": 999})
     assert caught.value.translation_placeholders == {"error": "params.speed: must be 0 to 255"}
+
+    # Such as a date in YAML. It must not look as if the device were away.
+    client.set_segment.side_effect = InvalidValue("date is not JSON serializable")
+    with pytest.raises(HomeAssistantError) as caught:
+        await call(hass, "set_effect", DEVICE, params={"speed": date(2026, 1, 1)})
+    assert caught.value.translation_key == "invalid_value"
 
 
 async def test_action_without_devices(

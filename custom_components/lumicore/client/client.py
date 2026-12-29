@@ -23,7 +23,7 @@ from aiohttp import (
 )
 from yarl import URL
 
-from .errors import ApiError, BadAnswer, CannotConnect, LiveFull, LumicoreError
+from .errors import ApiError, BadAnswer, CannotConnect, InvalidValue, LiveFull
 from .models import (
     Changed,
     DeviceInfo,
@@ -357,7 +357,7 @@ def _write_json(fields: Json) -> bytes:
     try:
         return json.dumps(fields, allow_nan=False).encode()
     except (TypeError, ValueError, RecursionError) as err:
-        raise LumicoreError(f"these values cannot be sent: {err}") from err
+        raise InvalidValue(str(err)) from err
 
 
 def _encode(name: str) -> str:

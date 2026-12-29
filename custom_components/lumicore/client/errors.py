@@ -21,6 +21,10 @@ class UnsupportedFirmware(BadAnswer):
     """The firmware lacks something that the integration needs (DESIGN.md §8)."""
 
 
+class InvalidValue(LumicoreError):
+    """A value cannot be sent, because JSON has nothing like it. Nothing was sent."""
+
+
 class ApiError(LumicoreError):
     """The device refused a request."""
 

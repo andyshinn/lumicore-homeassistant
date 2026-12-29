@@ -25,6 +25,7 @@ from .client import (
     DeviceInfo,
     Effect,
     EffectSchema,
+    InvalidValue,
     LiveFull,
     LiveMessage,
     LumicoreClient,
@@ -141,6 +142,8 @@ def _translation(err: LumicoreError) -> dict[str, Any]:
             key = "unsupported_firmware"
         case WrongDevice():
             key = "wrong_device"
+        case InvalidValue():
+            key = "invalid_value"
         case _:
             key = "cannot_connect"
     return {
@@ -203,6 +206,14 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         self._asked: dict[str, tuple[str, float]] = {}
         self._schema_lock = asyncio.Lock()
 
+    @property
+    def _known(self) -> LumicoreData | None:
+        """`data`, or None before the first connection.
+
+        `data_or_none` of the base class is the same, but Home Assistant 2026.11 does not have it.
+        """
+        return self.data
+
     # The connection (DESIGN.md §6)
 
     @property
@@ -227,7 +238,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     async def _async_update_data(self) -> LumicoreData:
         """Connect for the first time, or read everything because somebody asks for it."""
         try:
-            if self.data_or_none is None:
+            if self._known is None:
                 self.config_entry.async_create_background_task(
                     self.hass, self._run(), f"{self.name} connection"
                 )
@@ -327,7 +338,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     self._work.set()
             case Telemetry():
                 self._live = replace(self._live, telemetry=message)
-                if self.data_or_none is not None:
+                if self._known is not None:
                     self._show(telemetry=message)
                     self._show_live()  # it can be what a change waits for
             case _:
@@ -347,7 +358,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     @callback
     def _show_live(self) -> None:
         """Show what `/ws` has said, unless it can be older than the answer to a change."""
-        if self.data_or_none is None or self._live is None or self._held:
+        if self._known is None or self._live is None or self._held:
             return
         if parts := self._live.parts():
             if self._missing_schemas(parts["segments"], self.data.effects):
@@ -433,7 +444,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     @callback
     def _start(self, data: LumicoreData) -> None:
         """Show everything after connecting."""
-        old = self.data_or_none
+        old = self._known
         if old and not self._connected:
             _LOGGER.info("%s is connected again", self.name)
         self._connected = True

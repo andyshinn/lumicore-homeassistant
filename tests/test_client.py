@@ -20,6 +20,7 @@ from custom_components.lumicore.client import (
     BadAnswer,
     CannotConnect,
     Changed,
+    InvalidValue,
     LiveFull,
     LiveMessage,
     LumicoreClient,
@@ -396,7 +397,7 @@ async def test_long_answer(device: FakeDevice, client: LumicoreClient) -> None:
 @pytest.mark.parametrize("value", [object(), float("nan"), {1, 2}])
 async def test_values_without_json(device: FakeDevice, client: LumicoreClient, value: Any) -> None:
     """Values from an automation can be anything."""
-    with pytest.raises(LumicoreError):
+    with pytest.raises(InvalidValue):
         await client.set_segment(0, params={"cooling": value})
     assert device.requests == []
 

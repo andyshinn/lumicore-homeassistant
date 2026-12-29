@@ -114,7 +114,7 @@ class FakeState:
         )
         self.presets: tuple[Preset, ...] = ()
         self.telemetry = Telemetry(
-            free_heap=97608, uptime_s=4323, fps=60, estimated_ma=169, limited=False
+            free_heap=97608, uptime_s=4323, fps=59.99982, estimated_ma=169, limited=False
         )
         self.live = FakeLive(self)
 

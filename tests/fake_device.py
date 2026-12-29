@@ -287,7 +287,7 @@ class FakeDevice:
             "heap": {"free": 97608, "min_free": 79476},
             "uptime_s": 4323,
             "light": {
-                "fps": 60,
+                "fps": 59.99982,
                 "render_us": 3447,
                 "wire_us": 7480,
                 "max_late_us": 0,

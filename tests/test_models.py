@@ -10,6 +10,7 @@ from custom_components.lumicore.client import (
     Palette,
     Preset,
     Segment,
+    Telemetry,
     UnsupportedFirmware,
 )
 
@@ -64,3 +65,13 @@ def test_damaged_preset() -> None:
     """A damaged preset is in the list without its segments."""
     assert Preset.from_json({"name": "Evening", "segments": None}).damaged
     assert not Preset.from_json({"name": "Evening", "segments": []}).damaged
+
+
+@pytest.mark.parametrize("fps", [60, 38.30179])
+def test_frame_rate(fps: float) -> None:
+    """The device leaves out the decimals only when they are 0."""
+    light = {"fps": fps, "estimated_ma": 169, "limited": False}
+    telemetry = {"heap": {"free": 1}, "uptime_s": 2, "light": light}
+    assert Telemetry.from_json(telemetry).fps == fps
+    with pytest.raises(BadAnswer):
+        Telemetry.from_json({**telemetry, "light": {**light, "fps": True}})

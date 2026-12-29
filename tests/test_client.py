@@ -88,7 +88,7 @@ async def test_reads(device: FakeDevice, client: LumicoreClient) -> None:
     info = await client.get_info()
     assert (info.id, info.version, info.chip) == (device.id, "0.1.0", "esp32")
     assert await client.get_telemetry() == Telemetry(
-        free_heap=97608, uptime_s=4323, fps=60, estimated_ma=169, limited=False
+        free_heap=97608, uptime_s=4323, fps=59.99982, estimated_ma=169, limited=False
     )
     assert await client.get_name() == "Shelf"
     assert await client.get_state() == State(on=True, brightness=40)

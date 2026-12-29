@@ -25,6 +25,14 @@ def _get[T](data: Json, key: str, kind: type[T]) -> T:
     return value
 
 
+def _get_number(data: Json, key: str) -> float:
+    """A number that can have decimals. The device leaves them out if they are 0."""
+    try:
+        return _get(data, key, float)
+    except BadAnswer:
+        return _get(data, key, int)
+
+
 def _get_optional[T](data: Json, key: str, kind: type[T]) -> T | None:
     if isinstance(data, Mapping) and data.get(key) is None:
         return None
@@ -55,7 +63,7 @@ class Telemetry:
 
     free_heap: int
     uptime_s: int
-    fps: int
+    fps: float
     estimated_ma: int
     limited: bool
 
@@ -66,7 +74,7 @@ class Telemetry:
         return cls(
             free_heap=_get(_get(data, "heap", dict), "free", int),
             uptime_s=_get(data, "uptime_s", int),
-            fps=_get(light, "fps", int),
+            fps=_get_number(light, "fps"),
             estimated_ma=_get(light, "estimated_ma", int),
             limited=_get(light, "limited", bool),
         )

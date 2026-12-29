@@ -47,7 +47,7 @@ SENSORS = (
         translation_key="fps",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="fps",
-        value=lambda telemetry: telemetry.fps,
+        value=lambda telemetry: round(telemetry.fps),
     ),
     LumicoreSensorDescription(
         key="free_heap",

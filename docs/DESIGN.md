@@ -1,8 +1,8 @@
 # Lumicore for Home Assistant — Design
 
 **First written:** 2026-12-28
-**Status:** The code of H0 to H3 is written, and runs in a real Home Assistant with the fake device (2026-12-28). Nothing has
-run with a real device yet, so none of the milestones is done.
+**Status:** The code of H0 to H3 is written. H0 to H2 are done: it runs in a real Home Assistant with a Dig2Go, an ESP32 with
+60 LEDs (2026-12-28). Not tried there: a restart or an update of the device, a full `/ws`, and switching a manual relay.
 **Goal:** Lumicore LED controllers in Home Assistant, found by themselves, with lights, effects, presets and relays
 that work like those of any other light. No cloud, no token, no YAML.
 
@@ -279,7 +279,7 @@ see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI (`te
 | # | Change | For | State (2026-12-28) |
 |---|---|---|---|
 | F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | Merged into the local `main` of the firmware (4074e4d), not pushed |
-| F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | Built on `bb/segment-power-and-brightness-thr_vi3hvxjvd4`, not merged and not tried on a strip |
+| F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | Built on `bb/segment-power-and-brightness-thr_vi3hvxjvd4`, not merged. Tried on a Dig2Go, but nobody has judged the fades yet |
 | F3 | **A first release** | So that others can use this | None yet |
 | F4 | **Identify over HTTP**: the blink exists in the firmware, but no route starts it | A button, later | Not planned |
 | F5 | **Pairing** (`POST /pair`) | Updates, restart, later | Designed |

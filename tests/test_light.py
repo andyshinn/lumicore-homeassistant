@@ -177,6 +177,23 @@ async def test_effect_names(
     assert state_of(hass, DEVICE).attributes["effect"] == "flow"
 
 
+async def test_name_like_another_slug(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """A slug in an automation never means another effect, whatever its name is."""
+    device.effects = (
+        Effect(slug="fire", name="flow", hash="1"),
+        Effect(slug="flow", name="Flow", hash="2"),
+        Effect(slug="solid", name="solid", hash="3"),
+    )
+    await setup(hass, entry)
+    names = ["flow (fire)", "Flow", "solid"]
+    assert state_of(hass, DEVICE).attributes["effect_list"] == names
+    for effect in ("flow", *names):
+        await call(hass, "set_effect", DEVICE, effect=effect)
+    assert [fields["effect"] for _, fields in requests(client)] == ["flow", "fire", "flow", "solid"]
+
+
 async def test_unknown_slug_off(
     hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
 ) -> None:
@@ -634,8 +651,8 @@ async def test_failure_in_the_middle(
         (2, 1, SECOND, "turn_off", {}, "segment_gone"),
         (2, 1, FIRST, "turn_on", {}, "segment_gone"),
         (2, 1, FIRST, "set_effect", {"effect": "flow"}, "segment_gone"),
-        (1, 2, DEVICE, "turn_on", {"effect": "Flow"}, "choose_segment"),
-        (1, 2, DEVICE, "turn_on", {"rgb_color": [1, 2, 3]}, "choose_segment"),
+        (2, 1, SECOND, "toggle", {}, "segment_gone"),
+        (1, 2, DEVICE, "set_effect", {"effect": "flow"}, "choose_segment"),
     ],
 )
 async def test_layout_changes_while_an_action_waits(
@@ -663,6 +680,46 @@ async def test_layout_changes_while_an_action_waits(
         await waiting
     assert caught.value.translation_key == error
     assert requests(client) == []
+
+
+async def test_colour_for_a_light_that_loses_it(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """Home Assistant leaves out what a light cannot do, also if that changes in between."""
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    async with coordinator.lock:
+        waiting = asyncio.create_task(call(hass, "turn_on", DEVICE, rgb_color=[1, 2, 3]))
+        await asyncio.sleep(0.01)
+        device.segments = (segment(0), segment(1))
+        await coordinator.async_apply_preset("Other")
+    await waiting
+    assert requests(client) == [("state", {"on": True})]
+
+
+@pytest.mark.parametrize("entity_id", [DEVICE, FIRST])
+async def test_actions_that_depend_on_the_state(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: AsyncMock,
+    device: FakeState,
+    entity_id: str,
+) -> None:
+    """Each sees what the one before has changed, although they wait at the same time."""
+    device.segments = (segment(0, brightness=40), segment(1))
+    await setup(hass, entry)
+
+    async def twice(action: str, **data: Any) -> list[dict[str, Any]]:
+        client.reset_mock()
+        async with entry.runtime_data.lock:
+            waiting = [asyncio.create_task(call(hass, action, entity_id, **data)) for _ in range(2)]
+            await asyncio.sleep(0.01)
+        await asyncio.gather(*waiting)
+        return [fields for _, fields in requests(client)]
+
+    assert [each["on"] for each in await twice("toggle")] == [False, True]
+    steps = await twice("turn_on", brightness_step=10)
+    assert [each["brightness"] for each in steps] == [50, 60]
 
 
 # The action

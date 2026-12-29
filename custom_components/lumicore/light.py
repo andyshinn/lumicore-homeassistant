@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from abc import abstractmethod
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from math import hypot
 from typing import Any
 
@@ -23,9 +23,9 @@ from .client import Effect, Segment, State
 from .const import DOMAIN, SOLID, SOLID_COLOR
 from .coordinator import LumicoreConfigEntry, LumicoreCoordinator
 from .entity import LumicoreEntity, LumicoreSegmentEntity
-from .names import options
+from .names import options, segment_name
 
-# The lock of the coordinator puts the actions in order.
+# Actions wait for the lock of the coordinator.
 PARALLEL_UPDATES = 0
 
 LIVE_SCRIPT = "Live script"
@@ -177,17 +177,25 @@ class LumicoreLight(LumicoreEntity, LightEntity):
         unknown = Effect(slug=slug, name=slug, hash=None)
         return next(iter(options([unknown], reserved=(*RESERVED, *effects))))
 
+    async def async_request_call[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        """Hold the lock for the whole call of an action.
+
+        Before `async_turn_on`, Home Assistant looks at the state for `toggle` and
+        `brightness_step`, and at what the light supports. All of that must be the newest.
+        """
+        async with self.coordinator.lock:
+            return await super().async_request_call(coro)
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on, and change what is in the call."""
-        async with self.coordinator.lock:
-            await self._light_up(
-                self._look(
-                    kwargs.get(LightServiceArgument.EFFECT),
-                    kwargs.get(LightServiceArgument.RGB_COLOR),
-                ),
-                kwargs.get(LightServiceArgument.BRIGHTNESS),
-                to_ms(kwargs.get(LightServiceArgument.TRANSITION)),
-            )
+        await self._light_up(
+            self._look(
+                kwargs.get(LightServiceArgument.EFFECT),
+                kwargs.get(LightServiceArgument.RGB_COLOR),
+            ),
+            kwargs.get(LightServiceArgument.BRIGHTNESS),
+            to_ms(kwargs.get(LightServiceArgument.TRANSITION)),
+        )
 
     async def async_set_effect(
         self,
@@ -196,14 +204,13 @@ class LumicoreLight(LumicoreEntity, LightEntity):
         transition: float | None = None,
     ) -> None:
         """The action `lumicore.set_effect`."""
-        async with self.coordinator.lock:
-            self._need_segment()
-            look: dict[str, Any] = {}
-            if effect is not None and (slug := self._slug(effect)) is not None:
-                look["effect"] = slug
-            if params:
-                look["params"] = params
-            await self._light_up(look, transition_ms=to_ms(transition))
+        self._need_segment()
+        look: dict[str, Any] = {}
+        if effect is not None and (slug := self._slug(effect)) is not None:
+            look["effect"] = slug
+        if params:
+            look["params"] = params
+        await self._light_up(look, transition_ms=to_ms(transition))
 
     async def _turn_device_on(self, brightness: int | None, transition_ms: int | None) -> None:
         """Turn on the device itself, with a brightness if it has none."""
@@ -215,20 +222,20 @@ class LumicoreLight(LumicoreEntity, LightEntity):
 
     @property
     def _effects(self) -> dict[str, str]:
-        return options(self.coordinator.data.effects, reserved=RESERVED)
+        """The slug of each effect by its name. No name is the slug of another effect."""
+        effects = self.coordinator.data.effects
+        slugs = {effect.slug for effect in effects}
+        taken = {effect.name for effect in effects if effect.name != effect.slug} & slugs
+        return options(effects, reserved=(*RESERVED, *taken))
 
     @abstractmethod
     def _need_segment(self) -> Segment:
-        """The segment for an effect, or an error if there is none.
-
-        Home Assistant has checked that before, but the layout can change while an action waits.
-        """
+        """The segment for an action, or an error if there is none."""
 
     def _look(self, effect: str | None, color: tuple[int, int, int] | None) -> dict[str, Any]:
         """What `turn_on` changes of the segment. With both, the effect counts."""
         if effect is None and color is None:
             return {}
-        self._need_segment()
         slug = SOLID if effect is None else self._slug(effect)
         look: dict[str, Any] = {} if slug is None else {"effect": slug}
         if slug == SOLID and color is not None:
@@ -310,39 +317,32 @@ class LumicoreDeviceLight(LumicoreLight):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the device, and leave its segments as they are."""
-        async with self.coordinator.lock:
-            await self.coordinator.async_set_state(
-                on=False, transition_ms=to_ms(kwargs.get(LightServiceArgument.TRANSITION))
-            )
+        await self.coordinator.async_set_state(
+            on=False, transition_ms=to_ms(kwargs.get(LightServiceArgument.TRANSITION))
+        )
 
 
 class LumicoreSegmentLight(LumicoreSegmentEntity, LumicoreLight):
     """One of several segments."""
 
-    _attr_translation_key = "segment"
-
     def __init__(
         self, coordinator: LumicoreCoordinator, index: int, last: SegmentBrightness
     ) -> None:
-        """`index` counts from 0, and the name from 1."""
+        """The index is the identity of a segment."""
         super().__init__(coordinator, index)
         self._last = last
-        self._attr_translation_placeholders = {"number": str(index + 1)}
-        self._read_name()
+        self._update_name()
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._read_name()
+        """Follow the name of the segment."""
+        self._update_name()
         super()._handle_coordinator_update()
 
-    def _read_name(self) -> None:
-        """Take the name that the user gave the segment, or that of the translation."""
-        if (segment := self.segment) is None:
-            return
-        if segment.name:
-            self._attr_name = segment.name
-        elif hasattr(self, "_attr_name"):
-            del self._attr_name
+    @callback
+    def _update_name(self) -> None:
+        if segment := self.segment:
+            self._attr_name = segment_name(segment)
 
     @property
     def available(self) -> bool:
@@ -402,10 +402,9 @@ class LumicoreSegmentLight(LumicoreSegmentEntity, LumicoreLight):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off this segment. The device stays on, also after the last one."""
-        async with self.coordinator.lock:
-            self._need_segment()
-            await self.coordinator.async_set_segment(
-                self.index,
-                on=False,
-                transition_ms=to_ms(kwargs.get(LightServiceArgument.TRANSITION)),
-            )
+        self._need_segment()
+        await self.coordinator.async_set_segment(
+            self.index,
+            on=False,
+            transition_ms=to_ms(kwargs.get(LightServiceArgument.TRANSITION)),
+        )

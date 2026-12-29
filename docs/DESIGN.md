@@ -64,7 +64,8 @@ One HA device for each Lumicore device, with its name, chip and firmware version
 - `<id>` is the factory MAC (FW §6.1), so entities stay when the device is renamed or gets another address.
 - **Names.** The device light has the name of the device. A segment has its own name from the firmware, or "Segment 1" for index 0 if that is empty.
 - **Relays that follow the light** have no entity: the light is their switch. `light` or `manual` is in `mode` of `GET /relays`.
-- **Effect problem** is on while a segment has an `error`. The text and the segment are attributes, because a failed script only looks like a dark strip.
+- **Effect problem** is on while a segment has an `error`. The attribute `errors` has the name of each such segment and the text, because a failed script only looks like a dark strip.
+- **The select** is called "Palette" with one segment, and "Left palette" or "Segment 2 palette" with several. Names follow those of the device without a reload.
 
 ### 2.1 Entities that come and go
 
@@ -75,6 +76,7 @@ Presets, segments and relays can change at any time, also from the app.
 - **A segment that is gone** stays, but is unavailable. A preset can change the layout, so it may be back in an hour, and
   removing the entity would lose its area and name in HA. After a reload the user can delete it by hand.
 - **Back to one segment**, all segment lights are unavailable, also the first: the device light is the light of that segment again.
+- **A relay that is gone, or follows the light now**, is like a segment that is gone: its switch is unavailable, and after a reload the user can delete it.
 - **From one segment to several**, the colour and effects move from the device light to the new segment lights.
   An automation that sets a colour or an effect on the device light then has to name a segment. The documentation says so.
 
@@ -108,7 +110,7 @@ Colour mode is `rgb`. Transitions and effects are supported.
 - **Several segments:** the device light supports only `brightness`, without a colour or effects.
 - **Colour mode during an effect.** HA allows `brightness` for a light with colours while an effect runs, and also `rgb`. So Solid can be in the effect list like any other.
 - **Effect names** are those of the catalogue. If two effects have the same name, both get their slug: "Fire (my-fire)" (`names.py`).
-  So does one that is called "off", because HA uses that word for no effect, and then does not accept the colour mode `brightness`.
+  So does one whose name is the slug of another effect, because actions take both, and one that is called "off", because HA uses that word for no effect, and then does not accept the colour mode `brightness`.
 - **A live script** (FW §5.9) has no slug. The light shows "Live script" as its effect, which is not in the list. Without an effect HA would refuse the state, as above.
   A scene of HA can bring it back while the script still runs, which changes no effect. Later it is an effect that does not exist.
   An effect that has this name gets its slug.
@@ -149,15 +151,17 @@ In this order a dark strip never shows its old effect first.
 ## 5. The other entities
 
 **Palette.** The select sets the first parameter of type `Palette` in the schema of the running effect, and is unavailable if there is none, as with Solid. Options are the names of
-the palettes, with the slug behind a name that exists twice. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
+the palettes, with the slug behind a name that exists twice, or that is "unknown" or "unavailable", which HA uses for states. The schema comes from `GET /effects/{slug}`, only for effects that run, and is kept by the `hash` of the script.
 Reading it needs much memory on the device (FW §3.9), so never for the whole list.
+A palette that is not in the list, such as a deleted one, shows as unknown, and another one can be chosen. Choosing one does not turn anything on.
 
 **Presets.** `scene.turn_on` calls `POST /presets/{name}/apply`, with the transition if there is one, then turns the device on if it is off (D14). The answer has the new segments.
 A damaged preset, with `segments` null, is unavailable.
 
 **Relays.** The switch shows `target`, the requested state, and not `on`: during a delay of up to 60 s it would otherwise jump back.
 
-**Telemetry.** Values are written at most every 30 s. The last restart is a time, computed from `uptime_s`, and only changes if it moves by more than a minute.
+**Telemetry.** Values are written at most every 30 s, also whether the power limit is active. Only two things are written at once: whether the device answers, and whether there is telemetry.
+Without telemetry the values are unknown. The last restart is a time, computed from `uptime_s` when telemetry arrives, and only changes if it moves by more than a minute.
 
 ### 5.1 Action `lumicore.set_effect`
 
@@ -178,7 +182,7 @@ data:
 - `effect` is a name or a slug. Without it, `params` are for the effect that runs, and all others keep their values.
 - The light is turned on, as with `turn_on`.
 - The device checks the values. Its message, such as the one for `params.speed`, is the error in HA.
-- With several segments the device light is refused, with a message that says to choose a segment. So is an effect or colour for it if the layout changes while the action waits for its turn.
+- With several segments the device light is refused, with a message that says to choose a segment.
 - One of `effect` and `params` is needed.
 
 ---
@@ -233,6 +237,7 @@ hacs.json  README.md  LICENSE  docs/DESIGN.md
 - **`client/`** has the only HTTP and WebSocket code. It gets HA's shared aiohttp session, uses typed dataclasses, and raises its own errors.
 - **`coordinator.py`** has one `DataUpdateCoordinator` per device. It owns the connection of §6, and hands every change to the entities with `async_set_updated_data`.
   Its `data` is never changed, only replaced. Entities change the device only through its methods, and hold its `lock` for the whole action (§4.3). A refresh holds it too, so it cannot bring back an older state.
+- **Lights hold the lock** around the whole call of HA, in `async_request_call`: for `toggle` and `brightness_step`, HA looks at the state before it calls `async_turn_on`.
 - **Unique IDs** are made in `entity.py` from the keys of §2.
 - **Texts** are in `translations/en.json`: `strings.json` is only for integrations in HA itself.
 - **The manifest** has `integration_type: device`, `iot_class: local_push`, no `requirements`, and a `version`, which custom integrations need.

@@ -38,7 +38,6 @@
       "effect_problem": { "name": "Effect problem" },
       "power_limited": { "name": "Power limit active" }
     },
-    "light": { "segment": { "name": "Segment {number}" } },
     "select": {
       "palette": { "name": "Palette" },
       "segment_palette": { "name": "{segment} palette" }
@@ -53,10 +52,11 @@
   "exceptions": {
     "cannot_connect": { "message": "The device did not answer: {error}" },
     "choose_segment": { "message": "{name} has several segments. Choose the light of one of them." },
+    "no_palette": { "message": "The effect that runs has no palette." },
+    "refused": { "message": "The device refused this: {error}" },
     "segment_gone": {
       "message": "The layout has changed: there is no light for segment {number} any more."
     },
-    "refused": { "message": "The device refused this: {error}" },
     "unknown_effect": { "message": "The device has no effect {effect}." }
   },
   "services": {

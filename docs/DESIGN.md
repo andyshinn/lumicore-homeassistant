@@ -223,7 +223,7 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 
 - All entities are unavailable until it is back. HA's log has one line when it goes and one when it returns.
 - New attempts wait 1 s, then twice as long each time, up to 30 s. After a connection that lasted a minute it starts with 1 s again.
-- mDNS announcing the device starts one at once. HA passes on only what was not in its cache any more, about 2 minutes after the device went. Before that the next attempt finds it.
+- mDNS announcing the device starts one at once. HA passes on only what was not in its cache any more, about 2 minutes after the device went (unverified). Before that the next attempt finds it.
 - A firmware update looks the same: the device is silent for about half a minute, then restarts.
 
 **No place on `/ws`** (close code 1013): HA polls `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Then it also reads the lists again, because nobody says when they change. Entities work, without telemetry.

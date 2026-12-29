@@ -44,8 +44,9 @@ _LOGGER = logging.getLogger(__name__)
 
 START_TIMEOUT = 30
 """Seconds until `/ws` must have sent the whole state."""
+FIRST_PAUSE = 1
 MAX_PAUSE = 30
-"""Seconds between two attempts to connect, after the first ones."""
+"""Seconds between two attempts to connect: the first pause, then twice as long up to the last."""
 STABLE_AFTER = 60
 """Seconds after which a lost connection starts with short pauses again."""
 POLL_INTERVAL = 10
@@ -254,7 +255,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def _run(self) -> None:
         """Stay connected until the entry is unloaded, or the first attempt fails."""
-        pause = 1
+        pause: float = FIRST_PAUSE
         while True:
             error: Exception
             try:
@@ -269,13 +270,13 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 self._first.set_exception(error)
                 return
             if self._connected and self.hass.loop.time() - self._connected_at > STABLE_AFTER:
-                pause = 1
+                pause = FIRST_PAUSE
             self._lost(error)
             try:
                 async with asyncio.timeout(pause):
                     await self._announced.wait()
                 self._announced.clear()
-                pause = 1
+                pause = FIRST_PAUSE
             except TimeoutError:
                 pause = min(2 * pause, MAX_PAUSE)
 

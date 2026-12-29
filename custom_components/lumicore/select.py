@@ -79,7 +79,7 @@ class LumicorePalette(LumicoreSegmentEntity, SelectEntity):
 
     @property
     def _slugs(self) -> dict[str, str]:
-        """The slug of each palette by its name. The name is the state, where two words are taken."""
+        """The slug of each palette by its name, which is the state, where two words are taken."""
         return options(self.coordinator.data.palettes, reserved=(STATE_UNKNOWN, STATE_UNAVAILABLE))
 
     @property

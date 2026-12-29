@@ -1,0 +1,22 @@
+set_effect:
+  target:
+    entity:
+      integration: lumicore
+      domain: light
+  fields:
+    effect:
+      example: flow
+      selector:
+        text:
+    params:
+      example: '{"speed": 60, "palette": "ocean"}'
+      selector:
+        object:
+    transition:
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.1
+          mode: box
+          unit_of_measurement: seconds

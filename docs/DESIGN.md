@@ -74,6 +74,7 @@ Presets, segments and relays can change at any time, also from the app.
 - **A deleted preset** is removed from HA. A renamed one is a new scene, because the name is its identity (FW §6.7).
 - **A segment that is gone** stays, but is unavailable. A preset can change the layout, so it may be back in an hour, and
   removing the entity would lose its area and name in HA. After a reload the user can delete it by hand.
+- **Back to one segment**, all segment lights are unavailable, also the first: the device light is the light of that segment again.
 - **From one segment to several**, the colour and effects move from the device light to the new segment lights.
   An automation that sets a colour or an effect on the device light then has to name a segment. The documentation says so.
 
@@ -99,7 +100,7 @@ Colour mode is `rgb`. Transitions and effects are supported.
 
 | HA | Device light, one segment | Device light, several | Segment light |
 |---|---|---|---|
-| On | The device and the segment are on, and neither brightness is 0 | The device is on, its brightness is not 0, and at least one segment is on | The device and the segment are on, and neither brightness is 0 |
+| On | The device and the segment are on, and neither brightness is 0 | The device is on, its brightness is not 0, and at least one segment is on with a brightness that is not 0 | The device and the segment are on, and neither brightness is 0 |
 | Brightness | Of the device | Of the device | Of the segment |
 | Effect list | All effects | None | All effects |
 | Colour mode while on | `rgb` with Solid, otherwise `brightness` | `brightness` | `rgb` with Solid, otherwise `brightness` |
@@ -109,6 +110,9 @@ Colour mode is `rgb`. Transitions and effects are supported.
 - **Effect names** are those of the catalogue. If two effects have the same name, both get their slug: "Fire (my-fire)" (`names.py`).
   So does one that is called "off", because HA uses that word for no effect, and then does not accept the colour mode `brightness`.
 - **A live script** (FW §5.9) has no slug. The light shows "Live script" as its effect, which is not in the list. Without an effect HA would refuse the state, as above.
+  A scene of HA can bring it back while the script still runs, which changes no effect. Later it is an effect that does not exist.
+  An effect that has this name gets its slug.
+- **White in the colour** of Solid (`#rrggbbww`) is added to all three colours as light, like Solid itself does. A colour from HA has none.
 - **RGBW strips** are `rgb` too. Scripts draw RGB, and the firmware moves the common part to white (FW §4.4).
 - **Colour temperature** works in actions and voice commands: HA turns it into a colour for lights without that mode. The dialog of the light shows no slider for it.
 - **With one segment**, its own brightness is not visible in HA, and one that is not 255 makes the strip darker than HA says. The app shows it.
@@ -116,13 +120,14 @@ Colour mode is `rgb`. Transitions and effects are supported.
 ### 4.2 Turning on and changing
 
 Without other segments to care for (§4.3), `turn_on` becomes at most two requests: `PATCH /segments/{n}` for effect, colour and the values of the segment, then `PATCH /state` for those of the device.
+A request that would change nothing is left out, but one is always sent.
 In this order a dark strip never shows its old effect first.
 
 - **A colour** sends `{"effect": "solid", "params": {"color": "#rrggbb"}}`. If Solid runs already, its taper stays, because selecting the current effect only applies the values (FW §3.9).
 - **An effect** sends only the effect, which starts with its defaults.
 - **Both in one call:** the effect counts, and the colour only if that effect is Solid.
 - **Neither:** the strip comes back as it was.
-- **On while the brightness is 0:** without a brightness in the call, the last one above 0 is sent, or 128 if HA knows none (`last_brightness` of the coordinator). The same goes for a preset (D14).
+- **On while the brightness is 0:** without a brightness in the call, the last one above 0 is sent, or 128 if HA knows none (`last_brightness` of the coordinator). The same goes for a preset (D14), and for the brightness of a segment, which the lights remember.
 - **Transition:** seconds become `transition_ms`, at most 60000. Without one the field is missing, so the settings of the device apply (FW §5.6).
 - **The answer to a request is the new state** in HA, without waiting for `/ws`. It is what `GET` would say.
 
@@ -130,9 +135,11 @@ In this order a dark strip never shows its old effect first.
 
 ### 4.3 Device and segments together
 
+- **Off** means dark here, for the device and for a segment: `on` is `false`, or the brightness is 0.
 - **The device light turns on** and all segments are off: they are all turned on, or nothing would light up.
 - **A segment turns on** while the device is off: first the others are turned off, then this one is turned on, then the device. Two segments that are turned on in one action both light up, because requests of
   one device wait for each other, and at the second one the device is on already.
+  The others go off with `transition_ms` 0. Otherwise, shortly after the device was turned off, they would still be fading out when it comes on.
   The price: which segments were on before is forgotten. With 8 segments these are 9 requests, or fewer if some are off already.
 - **If one of these requests fails**, the action ends there with an error. The device is turned on last, so until then nothing lights up that should not. What was changed stays, and HA shows it.
 - **The last segment turns off:** the device stays on in the firmware, but its light shows off (§4.1). Relays that follow the light switch off then too, like for a device that is off.
@@ -171,7 +178,8 @@ data:
 - `effect` is a name or a slug. Without it, `params` are for the effect that runs, and all others keep their values.
 - The light is turned on, as with `turn_on`.
 - The device checks the values. Its message, such as the one for `params.speed`, is the error in HA.
-- With several segments the device light is refused, with a message that says to choose a segment.
+- With several segments the device light is refused, with a message that says to choose a segment. So is an effect or colour for it if the layout changes while the action waits for its turn.
+- One of `effect` and `params` is needed.
 
 ---
 
@@ -212,7 +220,7 @@ The diagnostics that a user can download leave out `id`, network name, addresses
 ```
 custom_components/lumicore/
   __init__.py  manifest.json  translations/en.json  icons.json  services.yaml
-  config_flow.py  coordinator.py  entity.py  diagnostics.py
+  config_flow.py  coordinator.py  entity.py  services.py  diagnostics.py
   light.py  select.py  scene.py  switch.py  sensor.py  binary_sensor.py
   brand/icon.png
   client/            # no import from homeassistant

@@ -57,7 +57,8 @@ These are off by default. You can enable them on the page of the device:
 | Sensors **Frame rate**, **Free memory**, **Last restart** | For finding problems |
 
 - **A colour** is the effect Solid. If you choose a colour while another effect runs, Solid replaces it.
-- **An effect** from the list starts with its default values. To set others, use the action below.
+- **Another effect** from the list starts with its default values. Choosing the one that runs already changes nothing. To set the
+  values, use the action below.
 - **Transitions** can take up to 60 seconds. Without one in the action, the settings of the device apply.
 - **New presets, segments and relays** appear by themselves. You make them with the
   [Lumicore CLI](https://github.com/andyshinn/lumicore-cli), not in Home Assistant.

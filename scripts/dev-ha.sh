@@ -52,6 +52,7 @@ YAML
 # knows the password.
 "$venv/bin/python" - "$config/.storage" "$port" <<'PY'
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -60,6 +61,13 @@ from homeassistant.components.onboarding import STORAGE_KEY, STORAGE_VERSION
 from homeassistant.components.onboarding.const import STEPS
 
 storage, port = Path(sys.argv[1]), int(sys.argv[2])
+
+with socket.socket() as probe:
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        probe.bind(("127.0.0.1", port))
+    except OSError as err:
+        sys.exit(f"Port {port} cannot be used ({err.strerror}). LUMICORE_HA_PORT is another one.")
 
 
 def store(key: str, version: int, minor_version: int, data: object) -> None:
@@ -83,4 +91,14 @@ if [[ ! -e $config/.storage/auth_provider.homeassistant ]]; then
 fi
 
 echo "Home Assistant: http://127.0.0.1:$port, user dev, password dev"
-exec "$venv/bin/hass" --config "$config"
+# If the port is lost after all, Home Assistant falls back to its default configuration, which would
+# listen in the whole network. So that one gets the same address.
+exec "$venv/bin/python" -c '
+import sys
+from homeassistant.__main__ import main
+from homeassistant.components.http import config as http
+
+for default in (http._DEFAULT_CONFIG, http._DEFAULT_CONFIG_LEGACY_PORT):
+    default["server_host"] = ["127.0.0.1"]
+sys.exit(main())
+' --config "$config"

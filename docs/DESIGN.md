@@ -226,11 +226,12 @@ custom_components/lumicore/
   __init__.py  manifest.json  translations/en.json  icons.json  services.yaml
   config_flow.py  coordinator.py  entity.py  services.py  diagnostics.py
   light.py  select.py  scene.py  switch.py  sensor.py  binary_sensor.py
-  brand/icon.png
+  brand/             # icon.png and icon@2x.png, from docs/brand/icon.svg by scripts/make-icons.sh
   client/            # no import from homeassistant
 tests/
   conftest.py        # a mocked client with the state of a device, for the tests of entities
   fake_device.py     # an aiohttp server with the firmware's API, for the tests of the client
+scripts/dev-ha.sh    # a Home Assistant with this integration, for trying things by hand
 hacs.json  README.md  LICENSE  docs/DESIGN.md
 ```
 

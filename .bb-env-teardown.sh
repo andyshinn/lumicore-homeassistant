@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# bb runs this before it removes a worktree. Removes the links of .bb-env-setup.sh, never a folder.
+# bb runs this before it removes a worktree. Removes the links that .bb-env-setup.sh has made, if
+# they are still the same.
 set -euo pipefail
-for name in lumicore lumicore-spec; do
-    if [[ -L ../$name ]]; then
-        rm "../$name"
+made=$(git rev-parse --path-format=absolute --git-dir)/bb-links
+[[ -f $made ]] || exit 0
+while IFS=$'\t' read -r name source; do
+    if [[ -L ../$name && $(readlink "../$name") == "$source" ]]; then
+        unlink "../$name"
     fi
-done
+done <"$made"
+unlink "$made"

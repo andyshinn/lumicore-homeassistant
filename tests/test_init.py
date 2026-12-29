@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.lumicore.client import ApiError, CannotConnect, Effect
+from custom_components.lumicore.client import ApiError, CannotConnect, Effect, State
 
 from .conftest import FakeState, segment, setup
 
@@ -90,3 +90,22 @@ async def test_refresh_does_not_undo_a_change(
     go_on.set()
     await asyncio.gather(refresh, changing)
     assert coordinator.data.segments[0].brightness == 7
+
+
+async def test_last_brightness(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """The last brightness above 0 is known, whatever brought it."""
+    device.state = State(on=True, brightness=0)
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    assert coordinator.last_brightness == 128
+
+    device.state = State(on=True, brightness=70)
+    await coordinator.async_refresh()
+    assert coordinator.last_brightness == 70
+
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=90)
+        await coordinator.async_set_state(brightness=0)
+    assert coordinator.last_brightness == 90

@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -81,11 +81,24 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         )
         self.client = client
         self.lock = asyncio.Lock()
+        self.last_brightness = 128
+        """The last brightness of the device above 0, for turning it on when it is 0 now."""
 
     async def _async_update_data(self) -> LumicoreData:
         """Read everything. The live connection of DESIGN.md §6 is still missing."""
         async with self.lock:
-            return await self._read_all()
+            data = await self._read_all()
+        self._remember_brightness(data)
+        return data
+
+    @callback
+    def async_set_updated_data(self, data: LumicoreData) -> None:
+        """Every new state comes through here, or is what a refresh returns."""
+        self._remember_brightness(data)
+        super().async_set_updated_data(data)
+
+    def _remember_brightness(self, data: LumicoreData) -> None:
+        self.last_brightness = data.state.brightness or self.last_brightness
 
     async def _read_all(self) -> LumicoreData:
         try:

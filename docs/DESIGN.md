@@ -122,7 +122,7 @@ In this order a dark strip never shows its old effect first.
 - **An effect** sends only the effect, which starts with its defaults.
 - **Both in one call:** the effect counts, and the colour only if that effect is Solid.
 - **Neither:** the strip comes back as it was.
-- **On while the brightness is 0:** without a brightness in the call, the last one above 0 is sent, or 128 if HA knows none.
+- **On while the brightness is 0:** without a brightness in the call, the last one above 0 is sent, or 128 if HA knows none (`last_brightness` of the coordinator). The same goes for a preset (D14).
 - **Transition:** seconds become `transition_ms`, at most 60000. Without one the field is missing, so the settings of the device apply (FW §5.6).
 - **The answer to a request is the new state** in HA, without waiting for `/ws`. It is what `GET` would say.
 

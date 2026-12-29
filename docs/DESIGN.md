@@ -88,7 +88,7 @@ Presets, segments and relays can change at any time, also from the app.
 - **Discovery.** The manifest asks for `_lumicore._tcp.local.`. `id` from the TXT records is the unique ID of the config entry. The user confirms, and
   nothing else is asked.
 - **By address**, for networks without mDNS. The `id` comes from `GET /info`. A known device gets the address that was entered.
-- **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` must have the fields of §8.
+- **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` and `GET /effects` must have what §8 asks for.
   `api` in the TXT records must be `/api/v1`. Otherwise the device is not even asked.
 - **A new address** that mDNS announces for a known `id` is checked the same way, then stored, and the entry reloads.
 - **Reconfigure** changes the address by hand. A device with another `id` is refused.
@@ -194,7 +194,7 @@ data:
 The device is small: one server task, few sockets, 4 places for `/ws`. HA takes one of them for good.
 
 **Start.** `GET /info` checks the `id`. Then `/ws` connects, and brings state, segments and relays by itself. Then `/config` (for the device name, and it is open to read),
-`/effects`, `/palettes` and `/presets`, one after the other, and the schemas of the effects that run. After a lost connection all of it happens again. If something fails, or the state is not complete after 30 s, the attempt has failed.
+`/effects`, `/palettes` and `/presets`, one after the other, and the schemas of the effects that run. After a lost connection all of it happens again. If something fails, Solid is missing (§8), or the state is not complete after 30 s, the attempt has failed.
 
 **While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
 A known message that is wrong ends the connection with an error, because a part of the state would be missing.
@@ -204,7 +204,8 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 - **Older messages.** One that was sent before a change can arrive after the answer to it. So during a request and for 0.5 s after it, messages about state, segments and relays wait, and then the last one of each counts:
   the device sends every change within 0.2 s, also those of others. If nothing at all has arrived in that time, the answer stays until the next message, at most 2 s later with telemetry.
   Then `/ws` counts, not the answer: when somebody undoes a change at once, the device sends nothing, because its last message is true again.
-  One case is left: if the device has no memory for the message of a segment for more than 0.5 s, but for others, the old state shows until it comes.
+  One case is left: if the device has no memory for the message of a segment for more than 0.5 s, but for others, the old state of the segments shows until it comes. Power, brightness and relays go on.
+- **A refresh** that somebody asks for reads everything with requests. What `/ws` brings, or is read because of `changed`, in the meantime counts more.
 - **Schemas** are read at the first use of an effect, and again only if its `hash` changes. The segment shows its new effect together with the schema, or the palette would be unavailable for a moment.
   An effect that is not in the list yet waits for the `changed` that brings the list.
 - **A list or a schema that the device could not send** is tried again after 30 s, and the old list stays until then. A schema that is refused for another reason than a busy device waits for a new `hash` or connection.
@@ -216,6 +217,7 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 |---|---|
 | 503 `busy` or `out_of_memory` | Nothing has changed. Tried again up to 3 times, with growing pauses |
 | The connection breaks during a change | Not repeated: it may have been made. An error in HA, and `/ws` shows what is true |
+| The connection is lost before a change, also while an action waits or between two of its requests | Not sent, an error in HA: another device can have the address by now |
 | Another error of the device | An error in HA with the message of the device |
 | A redirect | Refused |
 | A list that breaks off | An error, never a shorter list |

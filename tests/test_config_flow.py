@@ -243,6 +243,17 @@ async def test_by_address_fails(
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
+async def test_firmware_without_solid(hass: HomeAssistant, device: FakeState) -> None:
+    """It has the fields of the segments, but not the effect that shows a colour."""
+    effects = device.effects
+    device.effects = tuple(each for each in effects if each.slug != "solid")
+    result = await enter(hass, ADDRESS)
+    assert result["errors"] == {"base": "unsupported_firmware"}
+    device.effects = effects
+    result = await submit(hass, result, ADDRESS)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
 async def test_unexpected_error(hass: HomeAssistant, client: AsyncMock) -> None:
     """A bug shows as one."""
     client.get_info.side_effect = RuntimeError("oops")

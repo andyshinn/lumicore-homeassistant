@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -39,7 +39,7 @@ from .client import (
     Telemetry,
     UnsupportedFirmware,
 )
-from .const import DOMAIN
+from .const import DOMAIN, SOLID
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,20 +117,30 @@ class _Live:
             case _:
                 return replace(self, relays=message)
 
-    def parts(self) -> dict[str, Any] | None:
-        """The fields of `LumicoreData`, or None while something is missing.
+    def parts(self) -> dict[str, Any]:
+        """The fields of `LumicoreData` that are there.
 
-        That is so at the start, and between the number of segments and the last new one.
+        Some are missing at the start, and `segments` from their number to the last new one.
         """
-        if self.state is None or self.relays is None or self.count is None:
-            return None
-        if any(index not in self.segments for index in range(self.count)):
-            return None
-        return {
-            "state": self.state,
-            "segments": tuple(self.segments[index] for index in range(self.count)),
-            "relays": self.relays,
-        }
+        parts: dict[str, Any] = {}
+        if self.state is not None:
+            parts["state"] = self.state
+        if self.count is not None and all(index in self.segments for index in range(self.count)):
+            parts["segments"] = tuple(self.segments[index] for index in range(self.count))
+        if self.relays is not None:
+            parts["relays"] = self.relays
+        return parts
+
+    @property
+    def whole(self) -> bool:
+        """Whether nothing is missing."""
+        return len(self.parts()) == 3
+
+
+def check_effects(effects: Iterable[Effect]) -> None:
+    """Refuse firmware without Solid (DESIGN.md §8). What is built in cannot be deleted."""
+    if all(effect.slug != SOLID for effect in effects):
+        raise UnsupportedFirmware("the effect Solid is missing")
 
 
 def _translation(err: LumicoreError) -> dict[str, Any]:
@@ -351,7 +361,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     if self._connected:
                         self._settle(SETTLE_TIME if self._held else LAYOUT_TIME)
                 self._live = self._live.heard(message)
-                if self._live.parts():
+                if self._live.whole:
                     self._complete.set()
                 self._show_live()
 
@@ -360,12 +370,12 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         """Show what `/ws` has said, unless it can be older than the answer to a change."""
         if self._known is None or self._live is None or self._held:
             return
-        if parts := self._live.parts():
-            if self._missing_schemas(parts["segments"], self.data.effects):
-                # Without them the palettes would be unavailable for a moment.
-                del parts["segments"]
-                self._work.set()
-            self._show(**parts)
+        parts = self._live.parts()
+        if self._missing_schemas(parts.get("segments", ()), self.data.effects):
+            # Without them the palettes would be unavailable for a moment.
+            del parts["segments"]
+            self._work.set()
+        self._show(**parts)
 
     @property
     def _held(self) -> bool:
@@ -387,8 +397,8 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     ready_in = self._new_layout_at + LAYOUT_TIME - self.hass.loop.time()
                     if ready_in > 0:
                         await asyncio.sleep(ready_in)
-                    elif self._live and (parts := self._live.parts()):
-                        return parts
+                    elif self._live and self._live.whole:
+                        return self._live.parts()
                     else:
                         self._complete.clear()
                         await self._complete.wait()
@@ -424,7 +434,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     self._outdated.add(path)
                 else:
                     self._show(**{key: value})
-            parts = (None if self._held else self._live.parts()) or {}
+            parts = {} if self._held else self._live.parts()
             await self._read_schemas(parts.get("segments", self.data.segments), self.data.effects)
             self._show()
             self._show_live()
@@ -444,6 +454,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     @callback
     def _start(self, data: LumicoreData) -> None:
         """Show everything after connecting."""
+        check_effects(data.effects)
         old = self._known
         if old and not self._connected:
             _LOGGER.info("%s is connected again", self.name)
@@ -486,19 +497,25 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def _read_all(self, info: DeviceInfo | None = None) -> LumicoreData:
         """Read everything with requests. Hold the lock."""
-        before = self._live
+        known, before = self._known, self._live
         info = info or await self._identify()
         parts = await self._read_state()
         lists = await self._read_lists()
         await self._read_schemas(parts["segments"], lists["effects"])
         telemetry = await self.client.get_telemetry() if self._live else None
         live = self._live
-        if live and not self._held and (heard := live.parts()):
+        if live and not self._held:
             # A message that came in the meantime is newer, or a newer one follows.
-            for key in parts:
+            for key, heard in live.parts().items():
                 if before is None or getattr(live, key) is not getattr(before, key):
-                    parts[key] = heard[key]
-        return self._with_schemas(LumicoreData(info=info, **parts, **lists, telemetry=telemetry))
+                    parts[key] = heard
+        data = LumicoreData(info=info, **parts, **lists, telemetry=telemetry)
+        if known is not None:
+            # The same for what was read next to this, because of `changed` or a new connection.
+            shown = {key: getattr(self.data, key) for key in ("info", *lists)}
+            newer = {key: each for key, each in shown.items() if each is not getattr(known, key)}
+            data = replace(data, **newer)
+        return self._with_schemas(data)
 
     async def _read_state(self) -> dict[str, Any]:
         """What `/ws` would bring."""
@@ -565,7 +582,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     ) -> None:
         """Change power and brightness of the device."""
         state = await self._call(
-            self.client.set_state(on=on, brightness=brightness, transition_ms=transition_ms)
+            self.client.set_state, on=on, brightness=brightness, transition_ms=transition_ms
         )
         self._show(state=state)
 
@@ -581,14 +598,13 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     ) -> None:
         """Change one segment."""
         segment = await self._call(
-            self.client.set_segment(
-                index,
-                on=on,
-                brightness=brightness,
-                effect=effect,
-                params=params,
-                transition_ms=transition_ms,
-            )
+            self.client.set_segment,
+            index,
+            on=on,
+            brightness=brightness,
+            effect=effect,
+            params=params,
+            transition_ms=transition_ms,
         )
         await self._show_segments(
             tuple(segment if old.index == index else old for old in self.data.segments)
@@ -596,12 +612,12 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def async_apply_preset(self, name: str, *, transition_ms: int | None = None) -> None:
         """Apply a preset."""
-        segments = await self._call(self.client.apply_preset(name, transition_ms=transition_ms))
+        segments = await self._call(self.client.apply_preset, name, transition_ms=transition_ms)
         await self._show_segments(segments)
 
     async def async_set_relay(self, index: int, on: bool) -> None:
         """Switch a manual relay."""
-        relay = await self._call(self.client.set_relay(index, on))
+        relay = await self._call(self.client.set_relay, index, on)
         relays = tuple(relay if old.index == index else old for old in self.data.relays)
         self._show(relays=relays)
 
@@ -619,13 +635,18 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             self._settle()
             self._work.set()  # one that could not be read is tried again there
 
-    async def _call[T](self, request: Awaitable[T]) -> T:
+    async def _call[**P, T](
+        self, method: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs
+    ) -> T:
         """Make a change, and turn its errors into those that Home Assistant shows."""
         assert self.lock.locked(), "hold the lock for the whole action"
+        if not self._connected:
+            # Since the action began. Another device can have the address by now.
+            raise HomeAssistantError(**_translation(CannotConnect("the connection is lost")))
         self._changing = True
         self._before = self._live
         try:
-            return await request
+            return await method(*args, **kwargs)
         except LumicoreError as err:
             raise HomeAssistantError(**_translation(err)) from err
         finally:

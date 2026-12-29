@@ -18,7 +18,7 @@ from yarl import URL
 
 from .client import DEFAULT_PORT, LumicoreClient, LumicoreError, UnsupportedFirmware
 from .const import DOMAIN
-from .coordinator import LumicoreConfigEntry
+from .coordinator import LumicoreConfigEntry, check_effects
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,7 +62,9 @@ class LumicoreConfigFlow(ConfigFlow, domain=DOMAIN):
             async_get_clientsession(self.hass), address[CONF_HOST], address[CONF_PORT]
         )
         info = await client.get_info()
-        await client.get_segments()  # old firmware lacks something in them (DESIGN.md §8)
+        # Old firmware lacks something in both (DESIGN.md §8).
+        await client.get_segments()
+        check_effects(await client.get_effects())
         return info.id, await client.get_name()
 
     async def _ask_for_form(

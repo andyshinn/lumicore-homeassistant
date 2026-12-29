@@ -23,6 +23,7 @@ from custom_components.lumicore.client import (
     Effect,
     EffectSchema,
     LiveFull,
+    Palette,
     Preset,
     Relay,
     Segment,
@@ -33,6 +34,7 @@ from custom_components.lumicore.client import (
 )
 from custom_components.lumicore.const import DOMAIN
 from custom_components.lumicore.coordinator import LumicoreCoordinator, LumicoreData
+from custom_components.lumicore.entity import LumicoreEntity
 
 from .conftest import DEVICE_ID, FakeState, idle, segment, setup, wait
 
@@ -120,6 +122,17 @@ async def test_another_device(
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert entry.error_reason_translation_key == "wrong_device"
     assert names(client) == ["get_info"]
+
+
+async def test_firmware_without_solid(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """Segments have power and brightness, but there is nothing to show a colour with."""
+    device.effects = tuple(each for each in device.effects if each.slug != "solid")
+    await setup(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "unsupported_firmware"
+    assert not device.live.connected
 
 
 async def test_state_never_complete(
@@ -307,6 +320,22 @@ async def test_number_of_segments(
     assert len(coordinator.data.segments) == 1
     await device.live.send(segment(1, name="New"))
     assert coordinator.data.segments[1].name == "New"
+
+
+async def test_segment_that_does_not_come(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """Without the memory for one message, the device still sends the others."""
+    old = coordinator.data.segments
+    fan = Relay(index=0, name="Fan", manual=True, on=True, target=True)
+    await device.live.send(SegmentCount(3))
+    await wait(hass, 1)
+    await device.live.send(State(on=False, brightness=3), (fan,))
+    assert coordinator.data.state == State(on=False, brightness=3)
+    assert coordinator.data.relays == (fan,)
+    assert coordinator.data.segments == old
+    await device.live.send(segment(2))
+    assert len(coordinator.data.segments) == 3
 
 
 async def test_smaller_layout_with_changes(
@@ -611,6 +640,38 @@ async def test_refresh_does_not_undo_a_message(
     assert coordinator.data.state == State(on=False, brightness=3)
 
 
+@pytest.mark.parametrize(
+    ("path", "method", "key", "new"),
+    [
+        ("/config", "get_name", "name", "Desk"),
+        ("/effects", "get_effects", "effects", (Effect(slug="solid", name="New", hash="1"),)),
+        ("/palettes", "get_palettes", "palettes", (Palette(slug="new", name="New"),)),
+        ("/presets", "get_presets", "presets", (Preset(name="New"),)),
+    ],
+)
+async def test_refresh_does_not_undo_a_list(
+    coordinator: LumicoreCoordinator,
+    device: FakeState,
+    client: AsyncMock,
+    path: str,
+    method: str,
+    key: str,
+    new: Any,
+) -> None:
+    """A list that was read again next to a refresh is newer, and `changed` comes only once."""
+    old = getattr(device, key)
+
+    async def get_telemetry() -> Telemetry:
+        setattr(device, key, new)
+        await device.live.send(Changed(path))
+        return TELEMETRY
+
+    client.get_telemetry.side_effect = get_telemetry
+    assert getattr(coordinator.data, key) == old
+    await coordinator.async_refresh()
+    assert getattr(coordinator.data, key) == new
+
+
 # Losing it
 
 
@@ -697,6 +758,40 @@ async def test_lost_while_a_change_is_made(
         await coordinator.async_set_state(brightness=10)
     assert coordinator.connection == "lost"
     assert not coordinator.last_update_success
+
+
+async def test_lost_before_a_change(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """An action that has waited is not sent to who has the address now."""
+    entity = LumicoreEntity(coordinator)
+    async with coordinator.lock:
+        action = hass.async_create_task(
+            entity.async_request_call(coordinator.async_set_relay(1, True))
+        )
+        device.info = replace(device.info, id="ffffffffffff")
+        await device.live.send(CannotConnect("silent"))
+    with pytest.raises(HomeAssistantError) as caught:
+        await action
+    assert caught.value.translation_key == "cannot_connect"
+    client.set_relay.assert_not_called()
+
+
+async def test_lost_between_two_changes(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """The rest of an action is not sent either."""
+
+    async def set_state(**_: Any) -> State:
+        await device.live.send(CannotConnect("silent"))
+        return State(on=True, brightness=10)
+
+    client.set_state.side_effect = set_state
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=10)
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_set_segment(0, brightness=10)
+    client.set_segment.assert_not_called()
 
 
 async def test_refresh_while_lost(

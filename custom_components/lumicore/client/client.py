@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
 from aiohttp import ClientSession
@@ -110,10 +110,11 @@ class LumicoreClient:
         """Switch a manual relay."""
         raise NotImplementedError
 
-    def listen(self) -> AsyncIterator[LiveMessage]:
+    def listen(self) -> AsyncGenerator[LiveMessage]:
         """Connect to `/ws` and yield each message that is known.
 
         Raises `LiveFull` if there is no place, and `CannotConnect` when the connection cannot be
-        made, ends, or is silent for 10 s. It never just stops. Closing the iterator disconnects.
+        made, ends, or is silent for 10 s. It never just stops. `aclose()` disconnects, and
+        leaving a loop does not, so use it with `contextlib.aclosing`: there are only 4 places.
         """
         raise NotImplementedError

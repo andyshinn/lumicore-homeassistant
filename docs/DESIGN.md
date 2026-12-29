@@ -106,14 +106,16 @@ Colour mode is `rgb`. Transitions and effects are supported.
 
 - **Several segments:** the device light supports only `brightness`, without a colour or effects.
 - **Colour mode during an effect.** HA allows `brightness` for a light with colours while an effect runs, and also `rgb`. So Solid can be in the effect list like any other.
-- **Effect names** are those of the catalogue. If two effects have the same name, both get their slug: "Fire (my-fire)".
+- **Effect names** are those of the catalogue. If two effects have the same name, both get their slug: "Fire (my-fire)" (`names.py`).
+  So does one that is called "off", because HA uses that word for no effect, and then does not accept the colour mode `brightness`.
+- **A live script** (FW §5.9) has no slug. The light shows "Live script" as its effect, which is not in the list. Without an effect HA would refuse the state, as above.
 - **RGBW strips** are `rgb` too. Scripts draw RGB, and the firmware moves the common part to white (FW §4.4).
 - **Colour temperature** works in actions and voice commands: HA turns it into a colour for lights without that mode. The dialog of the light shows no slider for it.
 - **With one segment**, its own brightness is not visible in HA, and one that is not 255 makes the strip darker than HA says. The app shows it.
 
 ### 4.2 Turning on and changing
 
-`turn_on` becomes at most two requests: `PATCH /segments/{n}` for effect, colour and the values of the segment, then `PATCH /state` for those of the device.
+Without other segments to care for (§4.3), `turn_on` becomes at most two requests: `PATCH /segments/{n}` for effect, colour and the values of the segment, then `PATCH /state` for those of the device.
 In this order a dark strip never shows its old effect first.
 
 - **A colour** sends `{"effect": "solid", "params": {"color": "#rrggbb"}}`. If Solid runs already, its taper stays, because selecting the current effect only applies the values (FW §3.9).
@@ -131,7 +133,8 @@ In this order a dark strip never shows its old effect first.
 - **The device light turns on** and all segments are off: they are all turned on, or nothing would light up.
 - **A segment turns on** while the device is off: first the others are turned off, then this one is turned on, then the device. Two segments that are turned on in one action both light up, because requests of
   one device wait for each other, and at the second one the device is on already.
-  The price: which segments were on before is forgotten.
+  The price: which segments were on before is forgotten. With 8 segments these are 9 requests, or fewer if some are off already.
+- **If one of these requests fails**, the action ends there with an error. The device is turned on last, so until then nothing lights up that should not. What was changed stays, and HA shows it.
 - **The last segment turns off:** the device stays on in the firmware, but its light shows off (§4.1). Relays that follow the light switch off then too, like for a device that is off.
 
 ---
@@ -221,7 +224,7 @@ hacs.json  README.md  LICENSE  docs/DESIGN.md
 
 - **`client/`** has the only HTTP and WebSocket code. It gets HA's shared aiohttp session, uses typed dataclasses, and raises its own errors.
 - **`coordinator.py`** has one `DataUpdateCoordinator` per device. It owns the connection of §6, and hands every change to the entities with `async_set_updated_data`.
-  Its `data` is never changed, only replaced. Entities change the device only through its methods, and hold its `lock` for an action of several requests (§4.3).
+  Its `data` is never changed, only replaced. Entities change the device only through its methods, and hold its `lock` for the whole action (§4.3). A refresh holds it too, so it cannot bring back an older state.
 - **Unique IDs** are made in `entity.py` from the keys of §2.
 - **Texts** are in `translations/en.json`: `strings.json` is only for integrations in HA itself.
 - **The manifest** has `integration_type: device`, `iot_class: local_push`, no `requirements`, and a `version`, which custom integrations need.

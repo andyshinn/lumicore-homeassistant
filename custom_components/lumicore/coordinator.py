@@ -55,8 +55,14 @@ class LumicoreData:
 class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     """Reads a device and changes it.
 
-    Entities read `data` and change the device only with the methods below. Whoever needs several
-    of them for one action holds `lock` meanwhile, so that no other action comes in between.
+    Entities read `data` and change the device only with the methods below. They hold `lock` for the
+    whole action, also if it is a single change:
+
+        async with self.coordinator.lock:
+            await self.coordinator.async_set_state(on=True)
+
+    So no other action comes in between, and a refresh cannot bring back what it has read before
+    the change. Do not ask for a refresh while you hold it.
     """
 
     config_entry: LumicoreConfigEntry
@@ -78,6 +84,10 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def _async_update_data(self) -> LumicoreData:
         """Read everything. The live connection of DESIGN.md §6 is still missing."""
+        async with self.lock:
+            return await self._read_all()
+
+    async def _read_all(self) -> LumicoreData:
         try:
             info = await self.client.get_info()
             segments = await self.client.get_segments()
@@ -174,6 +184,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def _call[T](self, request: Awaitable[T]) -> T:
         """Turn the errors of a change into those that Home Assistant shows."""
+        assert self.lock.locked(), "hold the lock for the whole action"
         try:
             return await request
         except ApiError as err:

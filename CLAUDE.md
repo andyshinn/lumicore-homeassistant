@@ -20,7 +20,7 @@ CI runs the same, and the tests also with the oldest Home Assistant that is supp
 ## Layout
 
 - `custom_components/lumicore/client/`: the only code that speaks to a device. It never imports `homeassistant`
-- `custom_components/lumicore/coordinator.py`: the state of a device, and the only way for entities to change it
+- `custom_components/lumicore/coordinator.py`: the state of a device, and the only way for entities to change it. Hold its `lock` for each action
 - `custom_components/lumicore/entity.py`: base classes, with the unique IDs
 - `custom_components/lumicore/translations/en.json`: all texts. There is no `strings.json`
 - `tests/conftest.py`: a mocked client with the state of a device

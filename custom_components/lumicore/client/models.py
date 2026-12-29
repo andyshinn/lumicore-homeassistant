@@ -26,7 +26,9 @@ def _get[T](data: Json, key: str, kind: type[T]) -> T:
 
 
 def _get_optional[T](data: Json, key: str, kind: type[T]) -> T | None:
-    return None if data.get(key) is None else _get(data, key, kind)
+    if isinstance(data, Mapping) and data.get(key) is None:
+        return None
+    return _get(data, key, kind)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -99,11 +101,12 @@ class Segment:
     @classmethod
     def from_json(cls, index: int, data: Json) -> Self:
         """Read an answer. The index is not in it."""
+        name = _get(data, "name", str)
         if "on" not in data or "brightness" not in data:
             raise UnsupportedFirmware("segments have no power and brightness of their own")
         return cls(
             index=index,
-            name=_get(data, "name", str),
+            name=name,
             on=_get(data, "on", bool),
             brightness=_get(data, "brightness", int),
             effect=_get_optional(data, "effect", str),
@@ -206,7 +209,8 @@ class Preset:
     @classmethod
     def from_json(cls, data: Json) -> Self:
         """Read an answer."""
-        return cls(name=_get(data, "name", str), damaged=data.get("segments") is None)
+        name = _get(data, "name", str)
+        return cls(name=name, damaged=data.get("segments") is None)
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 
 import pytest
+from aiohttp import web
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
@@ -15,7 +16,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lumicore import coordinator as module
-from custom_components.lumicore.client import LumicoreClient
+from custom_components.lumicore.client import CannotConnect, LumicoreClient
 from custom_components.lumicore.client import client as client_module
 from custom_components.lumicore.const import DOMAIN
 
@@ -242,6 +243,41 @@ async def test_unreadable_presets(
     assert set(lengths) <= {1, 2}
     paths = [request.path for request in device.requests]
     assert paths.count("/presets") > 2
+
+
+async def test_another_device_while_a_change_waits(
+    hass: HomeAssistant, entry: MockConfigEntry, device: FakeDevice
+) -> None:
+    """The change waits for the request that finds it out, and is not sent."""
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def other_device(request: web.BaseRequest) -> None:
+        if not request.path.endswith("/info"):
+            device.next(other_device)
+            return
+        asked.set()
+        await answer.wait()
+        device.id = "ffffffffffff"
+
+    session = async_get_clientsession(hass)
+    others = [LumicoreClient(session, device.host, device.port).listen() for _ in range(4)]
+    for other in others:
+        await anext(other)
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    assert coordinator.connection == "polling"
+    device.next(other_device)
+    await asked.wait()
+    # Not with the lock of the coordinator, which a poll holds as well.
+    change = asyncio.create_task(coordinator.client.set_state(on=False))
+    await asyncio.sleep(0.05)
+    answer.set()
+    with pytest.raises(CannotConnect):
+        await change
+    assert device.state["on"]
+    assert "PATCH" not in [request.method for request in device.requests]
+    for other in others:
+        await other.aclose()
 
 
 async def test_unreadable_presets_at_the_start(

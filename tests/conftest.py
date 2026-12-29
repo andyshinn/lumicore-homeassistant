@@ -104,7 +104,8 @@ class FakeState:
         self.segments: tuple[Segment, ...] = (segment(0),)
         self.relays: tuple[Relay, ...] = ()
         self.effects = tuple(
-            Effect(slug=slug, name=slug.capitalize(), hash=f"hash-{slug}") for slug in SCHEMAS
+            Effect(slug=slug, name=slug.capitalize(), hash=f"hash-{slug}", builtin=True)
+            for slug in SCHEMAS
         )
         self.palettes: tuple[Palette, ...] = (
             Palette(slug="heat", name="Heat"),

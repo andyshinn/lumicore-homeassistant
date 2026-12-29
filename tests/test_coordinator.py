@@ -124,11 +124,16 @@ async def test_another_device(
     assert names(client) == ["get_info"]
 
 
+@pytest.mark.parametrize("uploaded", [(), (Effect(slug="solid", name="Mine", hash="1"),)])
 async def test_firmware_without_solid(
-    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: AsyncMock,
+    device: FakeState,
+    uploaded: tuple[Effect, ...],
 ) -> None:
-    """Segments have power and brightness, but there is nothing to show a colour with."""
-    device.effects = tuple(each for each in device.effects if each.slug != "solid")
+    """Nobody knows what an effect of a user with this name does with a colour."""
+    device.effects = (*(each for each in device.effects if each.slug != "solid"), *uploaded)
     await setup(hass, entry)
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert entry.error_reason_translation_key == "unsupported_firmware"
@@ -672,6 +677,24 @@ async def test_refresh_does_not_undo_a_list(
     assert getattr(coordinator.data, key) == new
 
 
+async def test_refresh_does_not_bring_back_a_preset(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """Also if the newer list is the one that Home Assistant shows already."""
+    device.presets = (Preset(name="Gone soon"),)
+
+    async def get_telemetry() -> Telemetry:
+        assert client.get_presets.call_count == 2
+        device.presets = ()
+        await device.live.send(Changed("/presets"))
+        return TELEMETRY
+
+    client.get_telemetry.side_effect = get_telemetry
+    await coordinator.async_refresh()
+    assert client.get_presets.call_count == 3
+    assert coordinator.data.presets == ()
+
+
 # Losing it
 
 
@@ -836,7 +859,13 @@ async def test_polling(
     device.state = State(on=False, brightness=2)
     device.segments = (segment(0, "flow"),)
     await wait(hass, module.POLL_INTERVAL + 0.1)
-    assert names(client) == ["get_state", "get_segments", "get_relays", "get_effect_schema"]
+    assert names(client) == [
+        "get_info",
+        "get_state",
+        "get_segments",
+        "get_relays",
+        "get_effect_schema",
+    ]
     assert coordinator.data.state == device.state
     assert set(coordinator.data.schemas) == {"flow"}
 
@@ -868,6 +897,31 @@ async def test_lost_while_polling(
     await wait(hass, 1.1)
     assert entry.runtime_data.last_update_success
     assert entry.runtime_data.connection == "polling"
+
+
+async def test_another_device_while_polling(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """Its state is never shown, and an action that waits for a refresh does not reach it."""
+    device.live.error = LiveFull("1013")
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    device.info = replace(device.info, id="ffffffffffff")
+    device.state = State(on=False, brightness=3)
+
+    async def change() -> None:
+        async with coordinator.lock:
+            await coordinator.async_set_state(brightness=7)
+
+    refreshing = asyncio.create_task(coordinator.async_refresh())
+    changing = asyncio.create_task(change())
+    await refreshing
+    with pytest.raises(HomeAssistantError):
+        await changing
+    client.set_state.assert_not_called()
+    await wait(hass, module.POLL_INTERVAL + 0.1)
+    assert coordinator.connection == "lost"
+    assert coordinator.data.state.brightness == 40
 
 
 async def test_poll_does_not_undo_a_change(

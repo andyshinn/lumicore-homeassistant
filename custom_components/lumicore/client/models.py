@@ -147,6 +147,8 @@ class Effect:
     name: str
     hash: str | None
     """None if the script is damaged."""
+    builtin: bool = False
+    """Whether it is part of the firmware. Otherwise somebody has uploaded it."""
 
     @classmethod
     def from_json(cls, data: Json) -> Self:
@@ -155,6 +157,7 @@ class Effect:
             slug=_get(data, "slug", str),
             name=_get(data, "name", str),
             hash=_get_optional(data, "hash", str),
+            builtin=_get(data, "builtin", bool),
         )
 
 

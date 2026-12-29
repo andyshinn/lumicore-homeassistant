@@ -154,7 +154,7 @@ async def test_effect_names(
     device.effects = (
         Effect(slug="fire", name="off", hash="1"),
         Effect(slug="flow", name="Live script", hash="2"),
-        Effect(slug="solid", name="Same", hash="3"),
+        Effect(slug="solid", name="Same", hash="3", builtin=True),
         Effect(slug="other", name="Same", hash="4"),
     )
     await setup(hass, entry)
@@ -185,7 +185,7 @@ async def test_name_like_another_slug(
     device.effects = (
         Effect(slug="fire", name="flow", hash="1"),
         Effect(slug="flow", name="Flow", hash="2"),
-        Effect(slug="solid", name="solid", hash="3"),
+        Effect(slug="solid", name="solid", hash="3", builtin=True),
     )
     await setup(hass, entry)
     names = ["flow (fire)", "Flow", "solid"]

@@ -217,7 +217,7 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 |---|---|
 | 503 `busy` or `out_of_memory` | Nothing has changed. Tried again up to 3 times, with growing pauses |
 | The connection breaks during a change | Not repeated: it may have been made. An error in HA, and `/ws` shows what is true |
-| The connection is lost before a change, also while an action waits or between two of its requests | Not sent, an error in HA: another device can have the address by now |
+| The connection is lost, or another device answers, before a change is sent. An action can wait for that long | Not sent, an error in HA: another device can have the address by now |
 | Another error of the device | An error in HA with the message of the device |
 | A redirect | Refused |
 | A list that breaks off | An error, never a shorter list |
@@ -230,7 +230,7 @@ Messages are taken soon, and long work is done elsewhere: the client answers pin
 - mDNS announcing the device starts one at once. HA passes on only what was not in its cache any more, about 2 minutes after the device went (unverified). Before that the next attempt finds it.
 - A firmware update looks the same: the device is silent for about half a minute, then restarts.
 
-**No place on `/ws`** (close code 1013): HA polls `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Then it also reads the lists again, because nobody says when they change. Entities work, without telemetry.
+**No place on `/ws`** (close code 1013): HA polls `/info`, to check the `id`, and `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Then it also reads the lists again, because nobody says when they change. Entities work, without telemetry.
 A poll that fails is a lost connection.
 
 **Security.** Everything is plain HTTP in the local network, and this version neither has nor sends a secret. Texts from the device, such as names, are shown as text only.

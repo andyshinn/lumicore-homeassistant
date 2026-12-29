@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
@@ -139,7 +140,7 @@ class _Live:
 
 def check_effects(effects: Iterable[Effect]) -> None:
     """Refuse firmware without Solid (DESIGN.md §8). What is built in cannot be deleted."""
-    if all(effect.slug != SOLID for effect in effects):
+    if not any(effect.slug == SOLID and effect.builtin for effect in effects):
         raise UnsupportedFirmware("the effect Solid is missing")
 
 
@@ -184,6 +185,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         """Nothing is read yet."""
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title, always_update=False)
         self.client = client
+        client.may_change = self._may_change
         self.lock = asyncio.Lock()
         self.last_brightness = 128
         """The last brightness of the device above 0, for turning it on when it is 0 now."""
@@ -206,6 +208,8 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         # device sends nothing, because the last message is true again.
         self._before: _Live | None = None
 
+        # How often each field was read that `/ws` does not bring.
+        self._reads: Counter[str] = Counter()
         # What has to be read again.
         self._outdated: set[str] = set()
         self._work = asyncio.Event()
@@ -433,6 +437,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                     _LOGGER.debug("Cannot read %s of %s: %s", path, self.name, err)
                     self._outdated.add(path)
                 else:
+                    self._reads[key] += 1
                     self._show(**{key: value})
             parts = {} if self._held else self._live.parts()
             await self._read_schemas(parts.get("segments", self.data.segments), self.data.effects)
@@ -446,9 +451,10 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         for _ in range(POLLS - 1):
             await asyncio.sleep(POLL_INTERVAL)
             async with self.lock:
+                info = await self._identify()
                 parts = await self._read_state()
                 await self._read_schemas(parts["segments"], self.data.effects)
-                self._show(**parts)
+                self._show(info=info, **parts)
         await asyncio.sleep(POLL_INTERVAL)
 
     @callback
@@ -456,6 +462,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         """Show everything after connecting."""
         check_effects(data.effects)
         old = self._known
+        self._reads.update(("info", *(key for key, _ in _LISTS.values())))
         if old and not self._connected:
             _LOGGER.info("%s is connected again", self.name)
         self._connected = True
@@ -497,7 +504,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
 
     async def _read_all(self, info: DeviceInfo | None = None) -> LumicoreData:
         """Read everything with requests. Hold the lock."""
-        known, before = self._known, self._live
+        reads, before = self._reads.copy(), self._live
         info = info or await self._identify()
         parts = await self._read_state()
         lists = await self._read_lists()
@@ -510,12 +517,9 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 if before is None or getattr(live, key) is not getattr(before, key):
                     parts[key] = heard
         data = LumicoreData(info=info, **parts, **lists, telemetry=telemetry)
-        if known is not None:
-            # The same for what was read next to this, because of `changed` or a new connection.
-            shown = {key: getattr(self.data, key) for key in ("info", *lists)}
-            newer = {key: each for key, each in shown.items() if each is not getattr(known, key)}
-            data = replace(data, **newer)
-        return self._with_schemas(data)
+        # The same for what was read next to this, because of `changed` or a new connection.
+        again = [key for key, count in self._reads.items() if count != reads[key]]
+        return self._with_schemas(replace(data, **{key: getattr(self.data, key) for key in again}))
 
     async def _read_state(self) -> dict[str, Any]:
         """What `/ws` would bring."""
@@ -635,13 +639,20 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
             self._settle()
             self._work.set()  # one that could not be read is tried again there
 
+    def _may_change(self) -> bool:
+        """Whether the last answer was that of the device, as far as is known.
+
+        An action can wait while the connection is lost, and then another device can have the
+        address. Between a wrong answer to `_identify()` and `_lost()`, nothing else runs.
+        """
+        return self._connected and self.last_update_success
+
     async def _call[**P, T](
         self, method: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs
     ) -> T:
         """Make a change, and turn its errors into those that Home Assistant shows."""
         assert self.lock.locked(), "hold the lock for the whole action"
-        if not self._connected:
-            # Since the action began. Another device can have the address by now.
+        if not self._may_change():
             raise HomeAssistantError(**_translation(CannotConnect("the connection is lost")))
         self._changing = True
         self._before = self._live

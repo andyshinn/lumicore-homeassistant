@@ -215,6 +215,19 @@ async def test_busy(device: FakeDevice, client: LumicoreClient, fault: fake.Faul
     assert len(device.requests) == 8
 
 
+async def test_change_that_is_not_wanted_any_more(
+    device: FakeDevice, client: LumicoreClient
+) -> None:
+    """The connection can be lost between two tries. Reading goes on."""
+    wanted = iter([True, False])
+    client.may_change = lambda: next(wanted)
+    device.next(fake.busy)
+    with pytest.raises(CannotConnect):
+        await client.set_state(on=False)
+    assert [request.method for request in device.requests] == ["PATCH"]
+    assert (await client.get_state()).on
+
+
 async def test_pauses_grow(
     device: FakeDevice, client: LumicoreClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

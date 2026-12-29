@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -75,6 +75,9 @@ class LumicoreClient:
         self.session = session
         self.host = host
         self.port = port
+        self.may_change: Callable[[], bool] = lambda: True
+        """Asked right before a change is sent, which can be long after it was asked for: it waits
+        for other requests, and is sent again while the device is busy."""
         self._lock = asyncio.Lock()
 
     async def get_info(self) -> DeviceInfo:
@@ -214,6 +217,8 @@ class LumicoreClient:
 
     async def _try(self, method: str, path: str, data: bytes | None) -> Json:
         url = self._url(path)
+        if method != "GET" and not self.may_change():
+            raise CannotConnect("the connection is lost")
         try:
             async with self.session.request(
                 method,

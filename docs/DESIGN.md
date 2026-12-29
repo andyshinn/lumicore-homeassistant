@@ -86,8 +86,9 @@ Presets, segments and relays can change at any time, also from the app.
 
 - **Discovery.** The manifest asks for `_lumicore._tcp.local.`. `id` from the TXT records is the unique ID of the config entry. The user confirms, and
   nothing else is asked.
-- **By address**, for networks without mDNS. The `id` comes from `GET /info`.
-- **Before an entry is made**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS. `api` in the TXT records must be `/api/v1`.
+- **By address**, for networks without mDNS. The `id` comes from `GET /info`. A known device gets the address that was entered.
+- **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` must have the fields of §8.
+  `api` in the TXT records must be `/api/v1`. Otherwise the device is not even asked.
 - **A new address** that mDNS announces for a known `id` is checked the same way, then stored, and the entry reloads.
 - **Reconfigure** changes the address by hand. A device with another `id` is refused.
 - **One entry per device.** The entry has host, port and `id`, and no secrets.
@@ -192,9 +193,17 @@ data:
 The device is small: one server task, few sockets, 4 places for `/ws`. HA takes one of them for good.
 
 **Start.** `GET /info` checks the `id`. Then `/ws` connects, and brings state, segments and relays by itself. Then `/config` (for the device name, and it is open to read),
-`/effects`, `/palettes` and `/presets`, one after the other. After a lost connection all of it happens again.
+`/effects`, `/palettes` and `/presets`, one after the other, and the schemas of the effects that run. After a lost connection all of it happens again. If something fails, or the state is not complete after 30 s, the attempt has failed.
 
 **While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
+
+- **A new layout** shows when all of its segments have arrived, never in part.
+- **Older messages.** One that was sent before a change can arrive after the answer to it. So during a request and for 0.5 s after it, messages about state, segments and relays wait, and then the last one of each counts:
+  the device sends every change within 0.2 s, also those of others.
+- **Schemas** are read at the first use of an effect, and again only if its `hash` changes. The segment shows its new effect together with the schema, or the palette would be unavailable for a moment.
+  An effect that is not in the list yet waits for the `changed` that brings the list.
+- **A list or a schema that the device could not send** is tried again after 30 s, and the old list stays until then. A schema that is refused for another reason than a busy device waits for a new `hash` or connection.
+- **Telemetry** alone does not make entities write their state, except for those that show it (`_shows_telemetry` in `entity.py`).
 
 **Requests** go one at a time per device, with these rules:
 
@@ -209,13 +218,15 @@ The device is small: one server task, few sockets, 4 places for `/ws`. HA takes 
 **Losing it.** Telemetry comes every 2 s, so 10 s of silence mean that the connection is gone, and it is made again.
 
 - All entities are unavailable until it is back. HA's log has one line when it goes and one when it returns.
-- New attempts wait 1 s, then longer, up to 30 s. mDNS announcing the device starts one at once.
+- New attempts wait 1 s, then twice as long each time, up to 30 s. After a connection that lasted a minute it starts with 1 s again.
+- mDNS announcing the device starts one at once. HA passes on only what was not in its cache any more, about 2 minutes after the device went. Before that the next attempt finds it.
 - A firmware update looks the same: the device is silent for about half a minute, then restarts.
 
-**No place on `/ws`** (close code 1013): HA polls `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Entities work, without telemetry.
+**No place on `/ws`** (close code 1013): HA polls `/state`, `/segments` and `/relays` every 10 s, and tries `/ws` again each minute. Then it also reads the lists again, because nobody says when they change. Entities work, without telemetry.
+A poll that fails is a lost connection.
 
 **Security.** Everything is plain HTTP in the local network, and this version neither has nor sends a secret. Texts from the device, such as names, are shown as text only.
-The diagnostics that a user can download leave out `id`, network name, addresses and hostname.
+The diagnostics that a user can download leave out `id`, network name, addresses and hostname, and have only the kind of the last error, because its text can have an address in it.
 
 ---
 

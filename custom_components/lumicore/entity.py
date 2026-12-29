@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Coroutine
+from dataclasses import replace
 from time import monotonic
 from typing import Any
 
@@ -17,7 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .client import Segment
 from .const import DOMAIN
-from .coordinator import LumicoreCoordinator
+from .coordinator import LumicoreCoordinator, LumicoreData
 
 TELEMETRY_INTERVAL = 30.0
 """Seconds between two states that differ only in telemetry."""
@@ -27,6 +28,9 @@ class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
     """An entity of a device. `key` is the part of the unique ID after the device's id."""
 
     _attr_has_entity_name = True
+    _shows_telemetry = False
+    """Telemetry comes every 2 s. Entities without this do not write their state for it."""
+    _last_update: tuple[bool, LumicoreData] | None = None
 
     def __init__(self, coordinator: LumicoreCoordinator, key: str | None = None) -> None:
         """Read what does not change."""
@@ -41,6 +45,19 @@ class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
             model=data.info.chip,
             sw_version=data.info.version,
         )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Write the state, unless there is only new telemetry and the entity shows none."""
+        if not self._shows_telemetry:
+            new = (
+                self.coordinator.last_update_success,
+                replace(self.coordinator.data, telemetry=None),
+            )
+            if new == self._last_update:
+                return
+            self._last_update = new
+        super()._handle_coordinator_update()
 
     async def async_request_call[T](self, coro: Coroutine[Any, Any, T]) -> T:
         """Hold the lock for the whole call of an action.

@@ -1,36 +1,69 @@
-"""The state of one device, and all changes to it."""
+"""The state of one device, its connection, and all changes to it."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Mapping
+import math
+from collections.abc import Awaitable, Iterable, Mapping
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import (
     ApiError,
+    CannotConnect,
+    Changed,
     DeviceInfo,
     Effect,
     EffectSchema,
+    LiveFull,
+    LiveMessage,
     LumicoreClient,
     LumicoreError,
     Palette,
     Preset,
     Relay,
     Segment,
+    SegmentCount,
     State,
     Telemetry,
+    UnsupportedFirmware,
 )
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+START_TIMEOUT = 30
+"""Seconds until `/ws` must have sent the whole state."""
+MAX_PAUSE = 30
+"""Seconds between two attempts to connect, after the first ones."""
+STABLE_AFTER = 60
+"""Seconds after which a lost connection starts with short pauses again."""
+POLL_INTERVAL = 10
+POLLS = 6
+"""How often to poll before `/ws` is tried again."""
+READ_AGAIN_AFTER = 30
+"""Seconds until a list or a schema is read again that the device could not send."""
+SETTLE_TIME = 0.5
+"""Seconds after a change in which `/ws` can still bring what was true before it. The device sends
+a change within 0.2 s (its DESIGN.md §6.8)."""
+
+# The lists that `changed` can name: the field of `LumicoreData`, and the method of the client.
+_LISTS = {
+    "/config": ("name", "get_name"),
+    "/effects": ("effects", "get_effects"),
+    "/palettes": ("palettes", "get_palettes"),
+    "/presets": ("presets", "get_presets"),
+}
 
 type LumicoreConfigEntry = ConfigEntry[LumicoreCoordinator]
 
@@ -50,10 +83,76 @@ class LumicoreData:
     schemas: Mapping[str, EffectSchema] = field(default_factory=dict)
     """By slug, for the effects that run. One that could not be read is missing."""
     telemetry: Telemetry | None = None
+    """None while there is no place on `/ws`."""
+
+
+class WrongDevice(LumicoreError):
+    """Another device answers at the address."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Live:
+    """What one connection has said so far: the last message of each kind."""
+
+    state: State | None = None
+    count: int | None = None
+    segments: Mapping[int, Segment] = field(default_factory=dict)
+    relays: tuple[Relay, ...] | None = None
+    telemetry: Telemetry | None = None
+
+    def heard(self, message: State | SegmentCount | Segment | tuple[Relay, ...]) -> _Live:
+        """The same with this message."""
+        match message:
+            case State():
+                return replace(self, state=message)
+            case SegmentCount(count):
+                kept = {index: each for index, each in self.segments.items() if index < count}
+                return replace(self, count=count, segments=kept)
+            case Segment():
+                return replace(self, segments={**self.segments, message.index: message})
+            case _:
+                return replace(self, relays=message)
+
+    def parts(self) -> dict[str, Any] | None:
+        """The fields of `LumicoreData`, or None while something is missing.
+
+        That is so at the start, and between the number of segments and the last new one.
+        """
+        if self.state is None or self.relays is None or self.count is None:
+            return None
+        if any(index not in self.segments for index in range(self.count)):
+            return None
+        return {
+            "state": self.state,
+            "segments": tuple(self.segments[index] for index in range(self.count)),
+            "relays": self.relays,
+        }
+
+
+def _by_index(segments: Iterable[Segment]) -> dict[int, Segment]:
+    return {segment.index: segment for segment in segments}
+
+
+def _translation(err: LumicoreError) -> dict[str, Any]:
+    """The arguments of an exception that Home Assistant shows."""
+    match err:
+        case ApiError():
+            key = "refused"
+        case UnsupportedFirmware():
+            key = "unsupported_firmware"
+        case WrongDevice():
+            key = "wrong_device"
+        case _:
+            key = "cannot_connect"
+    return {
+        "translation_domain": DOMAIN,
+        "translation_key": key,
+        "translation_placeholders": {"error": str(err)},
+    }
 
 
 class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
-    """Reads a device and changes it.
+    """Keeps the connection to a device and changes it.
 
     Entities read `data` and change the device only with the methods below. `LumicoreEntity` holds
     `lock` for the whole action, and whoever else calls one of them must do that too:
@@ -71,54 +170,354 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         self, hass: HomeAssistant, entry: LumicoreConfigEntry, client: LumicoreClient
     ) -> None:
         """Nothing is read yet."""
-        super().__init__(
-            hass,
-            _LOGGER,
-            config_entry=entry,
-            name=entry.title,
-            update_interval=timedelta(seconds=10),
-            always_update=False,
-        )
+        super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title, always_update=False)
         self.client = client
         self.lock = asyncio.Lock()
         self.last_brightness = 128
         """The last brightness of the device above 0, for turning it on when it is 0 now."""
 
+        self._first: asyncio.Future[None] = hass.loop.create_future()
+        self._connected = False
+        self._connected_at = -math.inf
+        self._announced = asyncio.Event()
+
+        # Only while `/ws` is connected.
+        self._live: _Live | None = None
+        self._complete = asyncio.Event()
+
+        # Between a change and the end of `SETTLE_TIME`, messages are kept in `_live` only.
+        self._changing = False
+        self._settling: CALLBACK_TYPE | None = None
+
+        # What has to be read again.
+        self._outdated: set[str] = set()
+        self._work = asyncio.Event()
+
+        # Also of effects that do not run now, so that they are not read again.
+        self._schemas: dict[str, EffectSchema] = {}
+        # The hash in the list for which a schema was asked, and when to ask again.
+        self._asked: dict[str, tuple[str, float]] = {}
+        self._schema_lock = asyncio.Lock()
+
+    # The connection (DESIGN.md §6)
+
+    @property
+    def connection(self) -> str:
+        """How the state arrives, for the diagnostics."""
+        if not self._connected:
+            return "lost"
+        return "polling" if self._live is None else "live"
+
+    @callback
+    def async_connect_now(self) -> None:
+        """Do not wait for the next attempt to connect: the device has announced itself."""
+        self._announced.set()
+
+    async def async_shutdown(self) -> None:
+        """Forget what is planned. The entry ends its background tasks itself."""
+        await super().async_shutdown()
+        if self._settling:
+            self._settling()
+            self._settling = None
+
     async def _async_update_data(self) -> LumicoreData:
-        """Read everything. The live connection of DESIGN.md §6 is still missing."""
-        async with self.lock:
-            data = await self._read_all()
-        self._remember_brightness(data)
-        return data
+        """Connect for the first time, or read everything because somebody asks for it."""
+        try:
+            if self.data_or_none is None:
+                self.config_entry.async_create_background_task(
+                    self.hass, self._run(), f"{self.name} connection"
+                )
+                await self._first
+                return self.data
+            if not self._connected:
+                self.async_connect_now()
+                raise UpdateFailed(str(self.last_exception))
+            async with self.lock:
+                data = await self._read_all()
+            if not self._connected:
+                raise CannotConnect("the connection was lost")
+            self._remember_brightness(data)
+            return data
+        except LumicoreError as err:
+            raise UpdateFailed(**_translation(err)) from err
 
     @callback
     def async_set_updated_data(self, data: LumicoreData) -> None:
-        """Every new state comes through here, or is what a refresh returns."""
+        """Hand a new state to the entities. `_show()` is for this class."""
         self._remember_brightness(data)
         super().async_set_updated_data(data)
 
     def _remember_brightness(self, data: LumicoreData) -> None:
         self.last_brightness = data.state.brightness or self.last_brightness
 
-    async def _read_all(self) -> LumicoreData:
+    async def _run(self) -> None:
+        """Stay connected until the entry is unloaded, or the first attempt fails."""
+        pause = 1
+        while True:
+            error: Exception
+            try:
+                await self._connect()
+                continue
+            except LumicoreError as err:
+                error = err
+            except Exception as err:
+                _LOGGER.exception("Unexpected error in the connection to %s", self.name)
+                error = err
+            if not self._first.done():
+                self._first.set_exception(error)
+                return
+            if self._connected and self.hass.loop.time() - self._connected_at > STABLE_AFTER:
+                pause = 1
+            self._lost(error)
+            try:
+                async with asyncio.timeout(pause):
+                    await self._announced.wait()
+                self._announced.clear()
+                pause = 1
+            except TimeoutError:
+                pause = min(2 * pause, MAX_PAUSE)
+
+    async def _connect(self) -> None:
+        """Connect once. Raises when the connection is lost, and returns to try `/ws` again."""
+        info = await self._identify()
+        self._asked.clear()
         try:
-            info = await self.client.get_info()
-            segments = await self.client.get_segments()
-            effects = await self.client.get_effects()
-            return LumicoreData(
-                info=info,
-                name=await self.client.get_name(),
-                state=await self.client.get_state(),
-                segments=segments,
-                relays=await self.client.get_relays(),
-                effects=effects,
-                palettes=await self.client.get_palettes(),
-                presets=await self.client.get_presets(),
-                schemas=await self._read_schemas(segments, effects),
-                telemetry=await self.client.get_telemetry(),
-            )
-        except LumicoreError as err:
-            raise UpdateFailed(str(err)) from err
+            await self._listen(info)
+        except LiveFull as err:
+            _LOGGER.debug("%s is polled: %s", self.name, err)
+        await self._poll(info)
+
+    async def _identify(self) -> DeviceInfo:
+        """Anybody can have the address by now, so check who answers."""
+        info = await self.client.get_info()
+        if info.id != self.config_entry.unique_id:
+            raise WrongDevice("another device answers at this address")
+        return info
+
+    async def _listen(self, info: DeviceInfo) -> None:
+        """Follow the messages of `/ws`, and read next to it what they do not bring."""
+        self._live = _Live()
+        self._complete.clear()
+        self._outdated.clear()
+        try:
+            async with aclosing(self.client.listen()) as messages, asyncio.TaskGroup() as tasks:
+                tasks.create_task(self._keep_lists(info))
+                # Nothing here may wait: pings are answered only while somebody reads.
+                async for message in messages:
+                    self._receive(message)
+                raise CannotConnect("the live connection ended")
+        except ExceptionGroup as errors:
+            raise errors.exceptions[0] from None
+        finally:
+            self._live = None
+
+    @callback
+    def _receive(self, message: LiveMessage) -> None:
+        """Take one message."""
+        assert self._live is not None
+        match message:
+            case Changed(path):
+                if path in _LISTS:
+                    self._outdated.add(path)
+                    self._work.set()
+            case Telemetry():
+                self._live = replace(self._live, telemetry=message)
+                if self.data_or_none is not None:
+                    self._show(telemetry=message)
+            case _:
+                self._live = self._live.heard(message)
+                if self._live.parts():
+                    self._complete.set()
+                self._show_live()
+
+    @callback
+    def _show_live(self) -> None:
+        """Show what `/ws` has said, unless it can be older than the answer to a change."""
+        if self.data_or_none is None or self._live is None or self._held:
+            return
+        if parts := self._live.parts():
+            if self._missing_schemas(parts["segments"], self.data.effects):
+                # Without them the palettes would be unavailable for a moment.
+                del parts["segments"]
+                self._work.set()
+            self._show(**parts)
+
+    @property
+    def _held(self) -> bool:
+        """Whether messages can be older than the answer to a change."""
+        return self._changing or self._settling is not None
+
+    async def _keep_lists(self, info: DeviceInfo) -> None:
+        """Read the lists once the state is there, and again what has changed."""
+        try:
+            async with asyncio.timeout(START_TIMEOUT):
+                await self._complete.wait()
+        except TimeoutError:
+            raise CannotConnect("the live connection did not bring the whole state") from None
+        lists = await self._read_lists()
+        assert self._live is not None
+        parts = self._live.parts() or {}
+        if self._held or not parts:
+            # Only possible after polling. `_show_live()` follows.
+            parts = {key: getattr(self.data, key) for key in ("state", "segments", "relays")}
+        await self._read_schemas(parts["segments"], lists["effects"])
+        if not self._held:
+            parts = self._live.parts() or parts
+        self._start(LumicoreData(info=info, **lists, **parts, telemetry=self._live.telemetry))
+
+        while True:
+            again = self._outdated or any(math.isfinite(when) for _, when in self._asked.values())
+            with suppress(TimeoutError):
+                async with asyncio.timeout(READ_AGAIN_AFTER if again else None):
+                    await self._work.wait()
+            self._work.clear()
+            for path in [path for path in _LISTS if path in self._outdated]:
+                self._outdated.discard(path)
+                key, method = _LISTS[path]
+                try:
+                    value = await getattr(self.client, method)()
+                except LumicoreError as err:
+                    _LOGGER.debug("Cannot read %s of %s: %s", path, self.name, err)
+                    self._outdated.add(path)
+                else:
+                    self._show(**{key: value})
+            parts = (None if self._held else self._live.parts()) or {}
+            await self._read_schemas(parts.get("segments", self.data.segments), self.data.effects)
+            self._show()
+            self._show_live()
+
+    async def _poll(self, info: DeviceInfo) -> None:
+        """Do without `/ws` until it is time to try it again."""
+        async with self.lock:
+            self._start(await self._read_all(info))
+        for _ in range(POLLS - 1):
+            await asyncio.sleep(POLL_INTERVAL)
+            async with self.lock:
+                parts = await self._read_state()
+                await self._read_schemas(parts["segments"], self.data.effects)
+                self._show(**parts)
+        await asyncio.sleep(POLL_INTERVAL)
+
+    @callback
+    def _start(self, data: LumicoreData) -> None:
+        """Show everything after connecting."""
+        old = self.data_or_none
+        if old and not self._connected:
+            _LOGGER.info("%s is connected again", self.name)
+        self._connected = True
+        self._connected_at = self.hass.loop.time()
+        if old is None:
+            # The first refresh hands it to the entities, which do not exist yet.
+            self.data = self._with_schemas(data)
+            self._remember_brightness(data)
+            self._first.set_result(None)
+        else:
+            self._show(data)
+
+    @callback
+    def _lost(self, err: Exception) -> None:
+        """Make all entities unavailable."""
+        self.last_exception = err
+        if self._connected:
+            _LOGGER.info("The connection to %s is lost: %s", self.name, err)
+            self._connected = False
+            self.last_update_success = False
+            self.async_update_listeners()
+
+    @callback
+    def _show(self, data: LumicoreData | None = None, **changes: Any) -> None:
+        """Hand a new state to the entities, if it is one."""
+        old = self.data
+        data = self._with_schemas(replace(data or old, **changes))
+        if not self._connected:
+            self.data = data
+            self._remember_brightness(data)
+        elif data != old or not self.last_update_success:
+            self.async_set_updated_data(data)
+        if (data.info, data.name) != (old.info, old.name):
+            devices = dr.async_get(self.hass)
+            if device := devices.async_get_device(identifiers={(DOMAIN, data.info.id)}):
+                devices.async_update_device(device.id, name=data.name, sw_version=data.info.version)
+
+    # Reading
+
+    async def _read_all(self, info: DeviceInfo | None = None) -> LumicoreData:
+        """Read everything with requests. Hold the lock."""
+        before = self._live
+        info = info or await self._identify()
+        parts = await self._read_state()
+        lists = await self._read_lists()
+        await self._read_schemas(parts["segments"], lists["effects"])
+        telemetry = await self.client.get_telemetry() if self._live else None
+        self._answered(
+            before,
+            state=parts["state"],
+            count=len(parts["segments"]),
+            segments=_by_index(parts["segments"]),
+            relays=parts["relays"],
+            telemetry=telemetry,
+        )
+        if self._live:
+            # It has what was just read, or something newer.
+            parts = self._live.parts() or parts
+            telemetry = self._live.telemetry
+        return self._with_schemas(LumicoreData(info=info, **parts, **lists, telemetry=telemetry))
+
+    async def _read_state(self) -> dict[str, Any]:
+        """What `/ws` would bring."""
+        return {
+            "state": await self.client.get_state(),
+            "segments": await self.client.get_segments(),
+            "relays": await self.client.get_relays(),
+        }
+
+    async def _read_lists(self) -> dict[str, Any]:
+        return {key: await getattr(self.client, method)() for key, method in _LISTS.values()}
+
+    def _missing_schemas(
+        self, segments: Iterable[Segment], effects: Iterable[Effect]
+    ) -> dict[str, str]:
+        """The effects that run and whose schemas should be read now, with their hashes.
+
+        An effect that is not in the list yet is left out: `changed` will bring a new list.
+        """
+        hashes = {effect.slug: effect.hash for effect in effects}
+        now = self.hass.loop.time()
+        missing = {}
+        for slug in dict.fromkeys(segment.effect for segment in segments):
+            if slug is None or (script := hashes.get(slug)) is None:
+                continue
+            known = self._schemas.get(slug)
+            asked, again = self._asked.get(slug, (None, 0.0))
+            if (known is None or known.hash != script) and (asked != script or now >= again):
+                missing[slug] = script
+        return missing
+
+    async def _read_schemas(self, segments: Iterable[Segment], effects: Iterable[Effect]) -> None:
+        """Read what is missing, but nothing twice for the same script."""
+        async with self._schema_lock:
+            for slug, script in self._missing_schemas(segments, effects).items():
+                again = math.inf
+                try:
+                    self._schemas[slug] = await self.client.get_effect_schema(slug)
+                except LumicoreError as err:
+                    _LOGGER.debug("Cannot read the parameters of %s: %s", slug, err)
+                    self._schemas.pop(slug, None)
+                    busy = isinstance(err, ApiError) and err.status == 503
+                    if busy or isinstance(err, CannotConnect):
+                        again = self.hass.loop.time() + READ_AGAIN_AFTER
+                self._asked[slug] = (script, again)
+
+    def _with_schemas(self, data: LumicoreData) -> LumicoreData:
+        """Add the known schemas. One of an older script stays until the new one is read."""
+        listed = {effect.slug for effect in data.effects if effect.hash is not None}
+        running = {segment.effect for segment in data.segments} & listed
+        return replace(
+            data,
+            schemas={slug: each for slug, each in self._schemas.items() if slug in running},
+        )
+
+    # Changes
 
     async def async_set_state(
         self,
@@ -128,10 +527,12 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         transition_ms: int | None = None,
     ) -> None:
         """Change power and brightness of the device."""
+        before = self._live
         state = await self._call(
             self.client.set_state(on=on, brightness=brightness, transition_ms=transition_ms)
         )
-        self.async_set_updated_data(replace(self.data, state=state))
+        self._answered(before, state=state)
+        self._show(state=state)
 
     async def async_set_segment(
         self,
@@ -144,6 +545,7 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
         transition_ms: int | None = None,
     ) -> None:
         """Change one segment."""
+        before = self._live
         segment = await self._call(
             self.client.set_segment(
                 index,
@@ -154,61 +556,80 @@ class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
                 transition_ms=transition_ms,
             )
         )
-        await self._set_segments(
+        if before:
+            self._answered(before, segments={**before.segments, index: segment})
+        await self._show_segments(
             tuple(segment if old.index == index else old for old in self.data.segments)
         )
 
     async def async_apply_preset(self, name: str, *, transition_ms: int | None = None) -> None:
         """Apply a preset."""
-        await self._set_segments(
-            await self._call(self.client.apply_preset(name, transition_ms=transition_ms))
-        )
+        before = self._live
+        segments = await self._call(self.client.apply_preset(name, transition_ms=transition_ms))
+        self._answered(before, count=len(segments), segments=_by_index(segments))
+        await self._show_segments(segments)
 
     async def async_set_relay(self, index: int, on: bool) -> None:
         """Switch a manual relay."""
+        before = self._live
         relay = await self._call(self.client.set_relay(index, on))
         relays = tuple(relay if old.index == index else old for old in self.data.relays)
-        self.async_set_updated_data(replace(self.data, relays=relays))
+        self._answered(before, relays=relays)
+        self._show(relays=relays)
 
-    async def _set_segments(self, segments: tuple[Segment, ...]) -> None:
-        """Show new segments at once, and the schemas of their effects when they are read."""
-        self.async_set_updated_data(replace(self.data, segments=segments))
-        schemas = await self._read_schemas(segments, self.data.effects)
-        self.async_set_updated_data(replace(self.data, schemas=schemas))
+    async def _show_segments(self, segments: tuple[Segment, ...]) -> None:
+        """Show new segments together with the schemas of their effects.
 
-    async def _read_schemas(
-        self, segments: tuple[Segment, ...], effects: tuple[Effect, ...]
-    ) -> dict[str, EffectSchema]:
-        """Keep the schemas that still fit, and read those that are missing."""
-        known = self.data.schemas if self.data else {}
-        hashes = {effect.slug: effect.hash for effect in effects}
-        schemas: dict[str, EffectSchema] = {}
-        for slug in dict.fromkeys(segment.effect for segment in segments):
-            if slug is None:
-                continue
-            if (old := known.get(slug)) and old.hash == hashes.get(slug):
-                schemas[slug] = old
-                continue
-            try:
-                schemas[slug] = await self.client.get_effect_schema(slug)
-            except LumicoreError as err:
-                _LOGGER.debug("Cannot read the parameters of %s: %s", slug, err)
-        return schemas
+        They are read only at the first use of an effect. Otherwise this does not wait.
+        """
+        self._changing = True
+        try:
+            await self._read_schemas(segments, self.data.effects)
+        finally:
+            self._changing = False
+            self._show(segments=segments)
+            self._settle()
+            self._work.set()  # one that could not be read is tried again there
+
+    def _answered(self, before: _Live | None, **answers: Any) -> None:
+        """Put answers in the place of messages, but only of those from before the request.
+
+        One that came in the meantime can be from before the change too, but then a newer one
+        follows. If it is from after the change, nothing else follows, so it must stay.
+        """
+        if self._live and before:
+            unheard = {
+                key: value
+                for key, value in answers.items()
+                if getattr(self._live, key) is getattr(before, key)
+            }
+            self._live = replace(self._live, **unheard)
 
     async def _call[T](self, request: Awaitable[T]) -> T:
-        """Turn the errors of a change into those that Home Assistant shows."""
+        """Make a change, and turn its errors into those that Home Assistant shows."""
         assert self.lock.locked(), "hold the lock for the whole action"
+        self._changing = True
         try:
             return await request
-        except ApiError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="refused",
-                translation_placeholders={"error": str(err)},
-            ) from err
         except LumicoreError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="cannot_connect",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            raise HomeAssistantError(**_translation(err)) from err
+        finally:
+            self._changing = False
+            self._settle()
+
+    @callback
+    def _settle(self) -> None:
+        """Follow `/ws` again when it cannot bring anything from before the change any more."""
+
+        @callback
+        def settled(_: datetime) -> None:
+            self._settling = None
+            self._show_live()
+
+        if self._settling:
+            self._settling()
+            self._settling = None
+        if self._live:
+            self._settling = async_call_later(
+                self.hass, SETTLE_TIME, HassJob(settled, cancel_on_shutdown=True)
+            )

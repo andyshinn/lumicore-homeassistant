@@ -20,7 +20,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.dt import utcnow
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.lumicore.client import CannotConnect
+from custom_components.lumicore.client import CannotConnect, LiveFull
 from custom_components.lumicore.coordinator import LumicoreCoordinator
 
 from .conftest import DEVICE_ID, FakeState, segment, setup
@@ -156,10 +156,11 @@ async def test_without_telemetry(
     entry: MockConfigEntry,
     client: AsyncMock,
     push: Callable[..., None],
+    device: FakeState,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """The values are unknown, not unavailable, and come back at once."""
-    client.get_telemetry.side_effect = lambda: None
+    device.live.error = LiveFull("no place")
     await setup(hass, entry)
     for entity_id in (CURRENT, RESTART, LIMITED):
         assert get(hass, entity_id).state == STATE_UNKNOWN

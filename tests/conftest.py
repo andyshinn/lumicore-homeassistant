@@ -2,25 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+import asyncio
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, create_autospec, patch
 
 import pytest
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.lumicore.client import (
     DeviceInfo,
     Effect,
     EffectSchema,
+    LiveMessage,
     LumicoreClient,
     Palette,
     Preset,
     Relay,
     Segment,
+    SegmentCount,
     State,
     Telemetry,
 )
@@ -38,6 +43,54 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "fire": {"cooling": 55, "sparking": 120, "palette": "heat", "reverse": False},
     "flow": {"size": 20, "speed": 25, "drift": 4, "palette": "aurora"},
 }
+
+
+class FakeLive:
+    """`/ws` of the device. It sends the whole state at first, and then only what a test sends."""
+
+    def __init__(self, device: FakeState) -> None:
+        """Nobody is connected."""
+        self.device = device
+        self.error: Exception | None = None
+        """What the next attempts to connect raise."""
+        self.attempts = 0
+        self.connected = False
+        self._messages: asyncio.Queue[LiveMessage | Exception] = asyncio.Queue()
+
+    def whole_state(self) -> list[LiveMessage]:
+        """What a client hears at first."""
+        device = self.device
+        return [
+            device.state,
+            SegmentCount(len(device.segments)),
+            *device.segments,
+            device.relays,
+            device.telemetry,
+        ]
+
+    async def listen(self) -> AsyncGenerator[LiveMessage]:
+        """`LumicoreClient.listen()`."""
+        self.attempts += 1
+        if self.error:
+            raise self.error
+        self._messages = asyncio.Queue()
+        self.connected = True
+        try:
+            for message in self.whole_state():
+                yield message
+            while True:
+                item = await self._messages.get()
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            self.connected = False
+
+    async def send(self, *messages: LiveMessage | Exception) -> None:
+        """Send messages, or end the connection with an error, and wait until that has an effect."""
+        for message in messages:
+            self._messages.put_nowait(message)
+        await idle()
 
 
 class FakeState:
@@ -62,6 +115,7 @@ class FakeState:
         self.telemetry = Telemetry(
             free_heap=97608, uptime_s=4323, fps=60, estimated_ma=169, limited=False
         )
+        self.live = FakeLive(self)
 
 
 def segment(index: int, effect: str = "fire", **changes: Any) -> Segment:
@@ -126,7 +180,11 @@ def client(device: FakeState) -> Generator[AsyncMock]:
     mock.set_segment.side_effect = set_segment
     mock.apply_preset.side_effect = apply_preset
     mock.set_relay.side_effect = set_relay
-    with patch("custom_components.lumicore.LumicoreClient", return_value=mock):
+    mock.listen.side_effect = device.live.listen
+    with (
+        patch("custom_components.lumicore.LumicoreClient", return_value=mock),
+        patch("custom_components.lumicore.config_flow.LumicoreClient", return_value=mock),
+    ):
         yield mock
 
 
@@ -141,6 +199,19 @@ def entry(hass: HomeAssistant) -> MockConfigEntry:
     )
     entry.add_to_hass(hass)
     return entry
+
+
+async def idle() -> None:
+    """Let the background tasks do what they can do now. Home Assistant does not wait for them."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def wait(hass: HomeAssistant, seconds: float) -> None:
+    """Let all timers up to this time run, without waiting for them."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await idle()
+    await hass.async_block_till_done()
 
 
 async def setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:

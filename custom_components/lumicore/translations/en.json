@@ -27,9 +27,11 @@
     },
     "abort": {
       "already_configured": "This device is already set up.",
+      "already_in_progress": "This device is already being set up.",
       "cannot_connect": "The device does not answer.",
       "reconfigure_successful": "The address was changed.",
       "unique_id_mismatch": "Another Lumicore device answers at this address.",
+      "unknown_announcement": "The device announces itself in a way that this integration does not know. Update the integration.",
       "unsupported_firmware": "The firmware of this device is too old. Update it first."
     }
   },
@@ -57,7 +59,9 @@
     "segment_gone": {
       "message": "The layout has changed: there is no light for segment {number} any more."
     },
-    "unknown_effect": { "message": "The device has no effect {effect}." }
+    "unknown_effect": { "message": "The device has no effect {effect}." },
+    "unsupported_firmware": { "message": "The firmware of this device is too old. Update it first." },
+    "wrong_device": { "message": "Another Lumicore device answers at this address." }
   },
   "services": {
     "set_effect": {

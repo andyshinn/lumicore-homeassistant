@@ -1,0 +1,711 @@
+"""The connection to a device (DESIGN.md §6)."""
+
+import asyncio
+import logging
+from dataclasses import replace
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from pytest_homeassistant.common import MockConfigEntry
+
+from custom_components.lumicore import coordinator as module
+from custom_components.lumicore.client import (
+    ApiError,
+    BadAnswer,
+    CannotConnect,
+    Changed,
+    Effect,
+    EffectSchema,
+    LiveFull,
+    Preset,
+    Relay,
+    Segment,
+    SegmentCount,
+    State,
+    Telemetry,
+    UnsupportedFirmware,
+)
+from custom_components.lumicore.const import DOMAIN
+from custom_components.lumicore.coordinator import LumicoreCoordinator
+from custom_components.lumicore.entity import LumicoreEntity
+
+from .conftest import DEVICE_ID, FakeState, idle, segment, setup, wait
+
+TELEMETRY = Telemetry(free_heap=1, uptime_s=2, fps=3, estimated_ma=4, limited=True)
+BUSY = ApiError(503, "busy", "try again")
+
+
+@pytest.fixture
+async def coordinator(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> LumicoreCoordinator:
+    """A device with two segments that is connected."""
+    device.segments = (segment(0), segment(1))
+    await setup(hass, entry)
+    result: LumicoreCoordinator = entry.runtime_data
+    assert result.connection == "live"
+    return result
+
+
+def names(client: AsyncMock) -> list[str]:
+    """The requests so far."""
+    return [call[0] for call in client.method_calls]
+
+
+def with_hash(device: FakeState, script: str | None) -> tuple[Effect, ...]:
+    """The list of effects with another script for Fire."""
+    return tuple(
+        replace(each, hash=script) if each.slug == "fire" else each for each in device.effects
+    )
+
+
+# Start
+
+
+async def test_order_of_the_start(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock
+) -> None:
+    """The id first, then `/ws`, then what it does not bring."""
+    await setup(hass, entry)
+    assert names(client) == [
+        "get_info",
+        "listen",
+        "get_name",
+        "get_effects",
+        "get_palettes",
+        "get_presets",
+        "get_effect_schema",
+    ]
+    assert entry.runtime_data.data.telemetry is not None
+
+
+@pytest.mark.parametrize(
+    ("method", "error", "key"),
+    [
+        ("get_info", CannotConnect("no route"), "cannot_connect"),
+        ("get_presets", BadAnswer("name is missing"), "cannot_connect"),
+        ("get_effects", BUSY, "refused"),
+        ("listen", CannotConnect("silent"), "cannot_connect"),
+        ("listen", UnsupportedFirmware("no power"), "unsupported_firmware"),
+    ],
+)
+async def test_start_fails(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: AsyncMock,
+    device: FakeState,
+    method: str,
+    error: Exception,
+    key: str,
+) -> None:
+    """Home Assistant tries it again, and shows why."""
+    getattr(client, method).side_effect = error
+    await setup(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == key
+    assert not device.live.connected
+
+
+async def test_another_device(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """One that got the address in the meantime is left alone."""
+    device.info = replace(device.info, id="ffffffffffff")
+    await setup(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "wrong_device"
+    assert names(client) == ["get_info"]
+
+
+async def test_state_never_complete(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """A device that does not send all segments does not block the setup for ever."""
+    with (
+        patch.object(module, "START_TIMEOUT", 0.01),
+        patch.object(device.live, "whole_state", return_value=[device.state, SegmentCount(1)]),
+    ):
+        await setup(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_changed_while_starting(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """A list that changes while the others are read is read again."""
+
+    async def get_palettes() -> Any:
+        if client.get_palettes.call_count == 1:
+            device.presets = (Preset(name="Evening"),)
+            device.effects = device.effects[:1]
+            await device.live.send(Changed("/effects"), State(on=False, brightness=3))
+        return device.palettes
+
+    client.get_palettes.side_effect = get_palettes
+    await setup(hass, entry)
+    await idle()
+    data = entry.runtime_data.data
+    assert len(data.effects) == 1
+    assert data.presets == device.presets
+    assert data.state == State(on=False, brightness=3)
+    assert client.get_effects.call_count == 2
+    assert client.get_presets.call_count == 1
+
+
+async def test_unload(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    coordinator: LumicoreCoordinator,
+    device: FakeState,
+) -> None:
+    """The place on `/ws` is free again, also right after a change."""
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=10)
+    assert device.live.connected
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not device.live.connected
+    await wait(hass, 100)
+    assert device.live.attempts == 1
+
+
+# Messages
+
+
+async def test_messages(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """Each message replaces its part, in new data."""
+    old = coordinator.data
+    relay = Relay(index=0, name="Power", manual=True, on=False, target=True)
+    await device.live.send(State(on=False, brightness=7))
+    await device.live.send(segment(1, brightness=8))
+    await device.live.send((relay,))
+    await device.live.send(TELEMETRY)
+    assert coordinator.data.state == State(on=False, brightness=7)
+    assert [each.brightness for each in coordinator.data.segments] == [255, 8]
+    assert coordinator.data.relays == (relay,)
+    assert coordinator.data.telemetry == TELEMETRY
+    assert coordinator.last_brightness == 7
+    assert old.state.brightness == 40
+    assert old.segments[1].brightness == 255
+
+
+async def test_same_message(coordinator: LumicoreCoordinator, device: FakeState) -> None:
+    """Nothing new is no update."""
+    listener = Mock()
+    coordinator.async_add_listener(listener)
+    await device.live.send(device.state, segment(1), Changed("/unknown"))
+    listener.assert_not_called()
+
+
+async def test_number_of_segments(coordinator: LumicoreCoordinator, device: FakeState) -> None:
+    """Never a layout with only some of the new segments."""
+    await device.live.send(SegmentCount(4), segment(2))
+    assert len(coordinator.data.segments) == 2
+    await device.live.send(segment(3, name="Last"))
+    assert [each.index for each in coordinator.data.segments] == [0, 1, 2, 3]
+    await device.live.send(SegmentCount(1))
+    assert [each.index for each in coordinator.data.segments] == [0]
+    # One that comes back is not what it was.
+    await device.live.send(SegmentCount(2))
+    assert len(coordinator.data.segments) == 1
+    await device.live.send(segment(1, name="New"))
+    assert coordinator.data.segments[1].name == "New"
+
+
+async def test_changed(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """Only the list that has changed is read again."""
+    client.reset_mock()
+    device.presets = (Preset(name="Evening"),)
+    await device.live.send(Changed("/presets"))
+    assert coordinator.data.presets == device.presets
+    assert names(client) == ["get_presets"]
+
+
+async def test_changed_name(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """A new name of the device is that of the device in Home Assistant."""
+    devices = dr.async_get(hass)
+    known = devices.async_get_or_create(
+        config_entry_id=coordinator.config_entry.entry_id,
+        identifiers={(DOMAIN, DEVICE_ID)},
+        name="Shelf",
+    )
+    device.name = "Desk"
+    await device.live.send(Changed("/config"))
+    assert coordinator.data.name == "Desk"
+    updated = devices.async_get(known.id)
+    assert updated is not None
+    assert updated.name == "Desk"
+
+
+async def test_list_that_cannot_be_read(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """The old list stays, and it is read again later."""
+    device.effects = device.effects[:2]
+    read = client.get_effects.side_effect
+    client.get_effects.side_effect = BUSY
+    await device.live.send(Changed("/effects"))
+    assert len(coordinator.data.effects) == 3
+    assert coordinator.connection == "live"
+    client.get_effects.side_effect = read
+    await wait(hass, module.READ_AGAIN_AFTER + 1)
+    assert len(coordinator.data.effects) == 2
+
+
+# Schemas
+
+
+async def test_schemas_only_once(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """Only of effects that run, and not again when one comes back."""
+    assert client.get_effect_schema.call_count == 1  # two segments with Fire
+    await device.live.send(segment(0, "flow"))
+    assert set(coordinator.data.schemas) == {"fire", "flow"}
+    await device.live.send(segment(1, "flow"))
+    assert set(coordinator.data.schemas) == {"flow"}
+    await device.live.send(segment(0))
+    assert set(coordinator.data.schemas) == {"fire", "flow"}
+    assert client.get_effect_schema.call_count == 2
+
+
+async def test_segments_and_schemas_together(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """No update has an effect without its schema, whoever changes it."""
+    complete = []
+
+    def look() -> None:
+        running = {each.effect for each in coordinator.data.segments}
+        complete.append(running == set(coordinator.data.schemas))
+
+    coordinator.async_add_listener(look)
+    await device.live.send(segment(1, "flow"), State(on=True, brightness=5))
+    assert coordinator.data.segments[1].effect == "flow"
+    async with coordinator.lock:
+        await coordinator.async_set_segment(0, effect="solid")
+    assert coordinator.data.segments[0].effect == "solid"
+    assert complete
+    assert all(complete)
+
+
+async def test_cancelled_while_reading_a_schema(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """The change was made, so it shows, and the schema follows."""
+    read = client.get_effect_schema.side_effect
+
+    async def never(slug: str) -> EffectSchema:
+        client.get_effect_schema.side_effect = read
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    client.get_effect_schema.side_effect = never
+
+    async def change() -> None:
+        async with coordinator.lock:
+            await coordinator.async_set_segment(0, effect="flow")
+
+    changing = asyncio.create_task(change())
+    await idle()
+    assert coordinator.data.segments[0].effect == "fire"
+    changing.cancel()
+    await idle()
+    assert coordinator.data.segments[0].effect == "flow"
+    assert set(coordinator.data.schemas) == {"fire", "flow"}
+
+
+async def test_effect_before_its_list(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """The schema of an effect that is not in the list yet waits for the list."""
+    new = Segment(index=0, name="", on=True, brightness=255, effect="mine")
+    await device.live.send(new)
+    assert coordinator.data.segments[0].effect == "mine"
+    assert client.get_effect_schema.call_count == 1
+
+    client.get_effect_schema.side_effect = lambda slug: EffectSchema(slug=slug, hash="1", types={})
+    device.effects = (*device.effects, Effect(slug="mine", name="Mine", hash="1"))
+    await device.live.send(Changed("/effects"))
+    assert set(coordinator.data.schemas) == {"fire", "mine"}
+
+
+async def test_new_script(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """A script with another hash has another schema. The old one stays until then."""
+    new = EffectSchema(slug="fire", hash="2", types={})
+    seen = []
+
+    def read(slug: str) -> EffectSchema:
+        seen.append(coordinator.data.schemas["fire"].hash)
+        return new
+
+    client.get_effect_schema.side_effect = read
+    device.effects = with_hash(device, "2")
+    await device.live.send(Changed("/effects"))
+    assert coordinator.data.schemas["fire"] is new
+    assert seen == ["hash-fire"]
+
+
+async def test_damaged_script(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """There is nothing to read."""
+    device.effects = with_hash(device, None)
+    await device.live.send(Changed("/effects"))
+    assert coordinator.data.schemas == {}
+    assert client.get_effect_schema.call_count == 1
+
+
+@pytest.mark.parametrize(("error", "calls"), [(BUSY, 2), (ApiError(500, "script_error", "x"), 1)])
+async def test_schema_that_cannot_be_read(
+    hass: HomeAssistant,
+    coordinator: LumicoreCoordinator,
+    device: FakeState,
+    client: AsyncMock,
+    error: Exception,
+    calls: int,
+) -> None:
+    """It is asked for again only if that can help, and not at each message."""
+    client.get_effect_schema.reset_mock()
+    client.get_effect_schema.side_effect = error
+    await device.live.send(segment(0, "flow"))
+    await device.live.send(segment(0, "flow", brightness=3))
+    assert set(coordinator.data.schemas) == {"fire"}
+    assert client.get_effect_schema.call_count == 1
+    now = hass.loop.time()
+    with patch.object(hass.loop, "time", return_value=now + module.READ_AGAIN_AFTER + 1):
+        await wait(hass, module.READ_AGAIN_AFTER + 1)
+    assert client.get_effect_schema.call_count == calls
+
+
+# Changes
+
+
+async def test_older_message_after_a_change(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """What was sent before the change does not come back, not even for a moment."""
+    seen = []
+    coordinator.async_add_listener(lambda: seen.append(coordinator.data.state.brightness))
+    old = device.state
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=10)
+    await device.live.send(old, TELEMETRY)
+    await device.live.send(device.state)
+    await wait(hass, 1)
+    assert set(seen) == {10}
+
+
+async def test_newer_message_during_a_change(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """If somebody else changes it at the same time, that is not lost with our answer."""
+
+    async def set_segment(index: int, **_: Any) -> Segment:
+        await device.live.send(segment(0, brightness=99))
+        return segment(0, brightness=10)
+
+    client.set_segment.side_effect = set_segment
+    async with coordinator.lock:
+        await coordinator.async_set_segment(0, brightness=10)
+    assert coordinator.data.segments[0].brightness == 10
+    await wait(hass, 1)
+    assert coordinator.data.segments[0].brightness == 99
+
+
+async def test_change_without_a_message(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """The answer stays, also when another segment has a message."""
+    async with coordinator.lock:
+        await coordinator.async_set_segment(0, brightness=10)
+        await coordinator.async_set_state(brightness=11)
+    await wait(hass, 1)
+    await device.live.send(segment(1, brightness=12))
+    assert [each.brightness for each in coordinator.data.segments] == [10, 12]
+    assert coordinator.data.state.brightness == 11
+
+
+async def test_preset_with_another_layout(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """The answer has the new segments, and older messages do not bring back the others."""
+    device.segments = (segment(0, "flow"),)
+    async with coordinator.lock:
+        await coordinator.async_apply_preset("Evening")
+    assert coordinator.data.segments == device.segments
+    assert set(coordinator.data.schemas) == {"flow"}
+    await device.live.send(segment(1, brightness=3))
+    assert len(coordinator.data.segments) == 1
+    await device.live.send(SegmentCount(1), *device.segments)
+    await wait(hass, 1)
+    assert coordinator.data.segments == device.segments
+
+
+async def test_relay(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """Relays are one message, but one request each."""
+    first = Relay(index=0, name="A", manual=True, on=False, target=False)
+    device.relays = (first, replace(first, index=1, name="B"))
+    await device.live.send(device.relays)
+    async with coordinator.lock:
+        await coordinator.async_set_relay(1, True)
+    await wait(hass, 1)
+    assert [each.target for each in coordinator.data.relays] == [False, True]
+
+
+async def test_change_without_an_answer(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """It is not repeated. If it was made, `/ws` shows it."""
+    client.set_state.side_effect = CannotConnect("reset")
+    async with coordinator.lock:
+        with pytest.raises(HomeAssistantError) as caught:
+            await coordinator.async_set_state(brightness=10)
+    assert caught.value.translation_key == "cannot_connect"
+    assert client.set_state.call_count == 1
+    assert coordinator.data.state.brightness == 40
+    await device.live.send(State(on=True, brightness=10))
+    await wait(hass, 1)
+    assert coordinator.data.state.brightness == 10
+
+
+async def test_refresh_does_not_undo_a_message(
+    coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """What `/ws` brings while a refresh is reading is newer."""
+
+    async def get_presets() -> tuple[Preset, ...]:
+        await device.live.send(State(on=False, brightness=3))
+        return ()
+
+    client.get_presets.side_effect = get_presets
+    await coordinator.async_refresh()
+    assert coordinator.data.state == State(on=False, brightness=3)
+
+
+# Losing it
+
+
+async def test_lost_and_back(
+    hass: HomeAssistant,
+    coordinator: LumicoreCoordinator,
+    device: FakeState,
+    client: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One line in the log each way, and everything is read again."""
+    caplog.set_level(logging.INFO, module.__name__)
+    caplog.clear()
+    listener = Mock()
+    coordinator.async_add_listener(listener)
+    device.live.error = CannotConnect("no route")
+    await device.live.send(CannotConnect("silent for 10 s"))
+    assert not coordinator.last_update_success
+    assert listener.call_count == 1
+    await wait(hass, 1.1)
+    await wait(hass, 2.1)
+    assert device.live.attempts == 3
+    assert listener.call_count == 1
+
+    device.live.error = None
+    device.state = State(on=False, brightness=1)
+    device.info = replace(device.info, version="0.2.0")
+    device.presets = (Preset(name="Evening"),)
+    client.get_effect_schema.reset_mock()
+    await wait(hass, 4.1)
+    assert coordinator.last_update_success
+    assert coordinator.data.state == device.state
+    assert coordinator.data.info.version == "0.2.0"
+    assert coordinator.data.presets == device.presets
+    client.get_effect_schema.assert_not_called()
+    assert [record.message for record in caplog.records if record.name == module.__name__] == [
+        "The connection to Shelf is lost: silent for 10 s",
+        "Shelf is connected again",
+    ]
+
+
+async def test_growing_pauses(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """1, 2, 4, 8, 16, 30 and 30 seconds. An announcement starts an attempt at once."""
+    device.live.error = CannotConnect("no route")
+    await device.live.send(CannotConnect("silent"))
+    for count, pause in enumerate([1, 2, 4, 8, 16, 30, 30], start=1):
+        if pause > 2:
+            await wait(hass, pause - 1.5)
+            assert device.live.attempts == count
+        await wait(hass, pause + 0.1)
+        assert device.live.attempts == count + 1
+
+    coordinator.async_connect_now()
+    await idle()
+    assert device.live.attempts == 9
+    await wait(hass, 1.1)
+    assert device.live.attempts == 10
+
+
+async def test_another_device_later(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """The id is checked at each attempt."""
+    device.info = replace(device.info, id="ffffffffffff")
+    await device.live.send(CannotConnect("silent"))
+    await wait(hass, 1.1)
+    assert coordinator.connection == "lost"
+    assert device.live.attempts == 1
+
+
+async def test_lost_while_a_change_is_made(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState, client: AsyncMock
+) -> None:
+    """An answer does not make a lost device available."""
+
+    async def set_state(**_: Any) -> State:
+        await device.live.send(CannotConnect("silent"))
+        return State(on=True, brightness=10)
+
+    client.set_state.side_effect = set_state
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=10)
+    assert coordinator.connection == "lost"
+    assert not coordinator.last_update_success
+
+
+async def test_refresh_while_lost(
+    hass: HomeAssistant, coordinator: LumicoreCoordinator, device: FakeState
+) -> None:
+    """Somebody who asks for a refresh gets an attempt to connect."""
+    await device.live.send(CannotConnect("silent"))
+    await coordinator.async_refresh()
+    await idle()
+    assert coordinator.connection == "live"
+    assert coordinator.last_update_success
+
+
+async def test_bug_is_not_the_end(
+    hass: HomeAssistant,
+    coordinator: LumicoreCoordinator,
+    device: FakeState,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error that nobody has thought of is logged, and the connection made again."""
+    await device.live.send(RuntimeError("oops"))
+    assert "Unexpected error in the connection to Shelf" in caplog.text
+    await wait(hass, 1.1)
+    assert coordinator.connection == "live"
+    caplog.clear()
+
+
+# No place on /ws
+
+
+async def test_polling(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """Without a place HA polls, and tries again each minute."""
+    device.live.error = LiveFull("1013")
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    assert coordinator.connection == "polling"
+    assert coordinator.data.telemetry is None
+
+    client.reset_mock()
+    device.state = State(on=False, brightness=2)
+    device.segments = (segment(0, "flow"),)
+    await wait(hass, module.POLL_INTERVAL + 0.1)
+    assert names(client) == ["get_state", "get_segments", "get_relays", "get_effect_schema"]
+    assert coordinator.data.state == device.state
+    assert set(coordinator.data.schemas) == {"flow"}
+
+    async with coordinator.lock:
+        await coordinator.async_set_state(brightness=20)
+    assert coordinator.data.state.brightness == 20
+
+    for _ in range(module.POLLS - 2):
+        await wait(hass, module.POLL_INTERVAL + 0.1)
+    assert device.live.attempts == 1
+    device.live.error = None
+    await wait(hass, module.POLL_INTERVAL + 0.1)
+    assert device.live.attempts == 2
+    assert coordinator.connection == "live"
+    assert coordinator.data.telemetry == device.telemetry
+
+
+async def test_lost_while_polling(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """A poll without an answer is a lost connection."""
+    device.live.error = LiveFull("1013")
+    await setup(hass, entry)
+    read = client.get_state.side_effect
+    client.get_state.side_effect = CannotConnect("no route")
+    await wait(hass, module.POLL_INTERVAL + 0.1)
+    assert not entry.runtime_data.last_update_success
+    client.get_state.side_effect = read
+    await wait(hass, 1.1)
+    assert entry.runtime_data.last_update_success
+    assert entry.runtime_data.connection == "polling"
+
+
+async def test_poll_does_not_undo_a_change(
+    hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock, device: FakeState
+) -> None:
+    """A change waits for a poll that is reading."""
+    device.live.error = LiveFull("1013")
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    go_on = asyncio.Event()
+
+    async def slow_relays() -> tuple[Relay, ...]:
+        await go_on.wait()
+        return ()
+
+    client.get_relays.side_effect = slow_relays
+    async_poll = asyncio.create_task(wait(hass, module.POLL_INTERVAL + 0.1))
+    await async_poll
+    assert coordinator.lock.locked()
+
+    async def change() -> None:
+        async with coordinator.lock:
+            await coordinator.async_set_state(brightness=7)
+
+    changing = asyncio.create_task(change())
+    await idle()
+    client.set_state.assert_not_called()
+    go_on.set()
+    await changing
+    assert coordinator.data.state.brightness == 7
+
+
+# Entities
+
+
+@pytest.mark.parametrize("shows_telemetry", [False, True])
+async def test_telemetry_is_not_written(
+    coordinator: LumicoreCoordinator, device: FakeState, shows_telemetry: bool
+) -> None:
+    """Only entities that show telemetry write their state for it."""
+    entity = LumicoreEntity(coordinator)
+    entity._shows_telemetry = shows_telemetry
+    with patch.object(entity, "async_write_ha_state") as write:
+        coordinator.async_add_listener(entity._handle_coordinator_update)
+        await device.live.send(State(on=True, brightness=3))
+        assert write.call_count == 1
+        await device.live.send(TELEMETRY)
+        assert write.call_count == 1 + shows_telemetry
+        await device.live.send(CannotConnect("silent"))
+        assert write.call_count == 2 + shows_telemetry

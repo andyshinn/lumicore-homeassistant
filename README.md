@@ -6,8 +6,8 @@
 presets and relays. Everything stays in your local network, without an account or a cloud.
 
 > [!WARNING]
-> **This is not usable yet.** The integration is being written, and this page describes what the first version will do. It also
-> needs firmware that has not been released: some of the changes it depends on are not even in the main branch.
+> **This is not usable yet.** The integration is written, but has only run with a simulated device. It needs firmware that has
+> not been released: some of the changes it depends on are not even in the main branch.
 > The plan is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What you need

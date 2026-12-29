@@ -1,7 +1,8 @@
 # Lumicore for Home Assistant — Design
 
 **First written:** 2026-12-28
-**Status:** H0 to H3 are being written at the same time, on the base of §7.
+**Status:** The code of H0 to H3 is written, and runs in a real Home Assistant with the fake device (2026-12-28). Nothing has
+run with a real device yet, so none of the milestones is done.
 **Goal:** Lumicore LED controllers in Home Assistant, found by themselves, with lights, effects, presets and relays
 that work like those of any other light. No cloud, no token, no YAML.
 

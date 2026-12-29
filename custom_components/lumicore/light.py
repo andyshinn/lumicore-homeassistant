@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from abc import abstractmethod
-from collections.abc import Coroutine, Mapping
+from collections.abc import Mapping
 from math import hypot
 from typing import Any
 
@@ -176,15 +176,6 @@ class LumicoreLight(LumicoreEntity, LightEntity):
         # It is not in the list yet, or not any more.
         unknown = Effect(slug=slug, name=slug, hash=None)
         return next(iter(options([unknown], reserved=(*RESERVED, *effects))))
-
-    async def async_request_call[T](self, coro: Coroutine[Any, Any, T]) -> T:
-        """Hold the lock for the whole call of an action.
-
-        Before `async_turn_on`, Home Assistant looks at the state for `toggle` and
-        `brightness_step`, and at what the light supports. All of that must be the newest.
-        """
-        async with self.coordinator.lock:
-            return await super().async_request_call(coro)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on, and change what is in the call."""

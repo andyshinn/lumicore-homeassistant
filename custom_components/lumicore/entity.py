@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Coroutine
 from time import monotonic
+from typing import Any
 
 from homeassistant.const import EntityCategory
 from homeassistant.core import callback
@@ -39,6 +41,16 @@ class LumicoreEntity(CoordinatorEntity[LumicoreCoordinator]):
             model=data.info.chip,
             sw_version=data.info.version,
         )
+
+    async def async_request_call[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        """Hold the lock for the whole call of an action.
+
+        Before `async_turn_on`, Home Assistant looks at the state for `toggle` and
+        `brightness_step`, and at what a light supports. All of that must be the newest. So the
+        methods of entities that carry out an action must not take the lock again.
+        """
+        async with self.coordinator.lock:
+            return await super().async_request_call(coro)
 
 
 class LumicoreTelemetryEntity(LumicoreEntity):

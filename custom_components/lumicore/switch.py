@@ -83,5 +83,4 @@ class LumicoreRelay(LumicoreEntity, SwitchEntity):
         await self._switch(False)
 
     async def _switch(self, on: bool) -> None:
-        async with self.coordinator.lock:
-            await self.coordinator.async_set_relay(self.index, on)
+        await self.coordinator.async_set_relay(self.index, on)

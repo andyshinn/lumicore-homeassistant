@@ -77,12 +77,11 @@ class LumicorePreset(LumicoreEntity, Scene):
         transition_ms = None
         if (transition := kwargs.get(ATTR_TRANSITION)) is not None:
             transition_ms = min(round(transition * 1000), MAX_TRANSITION_MS)
-        async with self.coordinator.lock:
-            await self.coordinator.async_apply_preset(self.preset, transition_ms=transition_ms)
-            state = self.coordinator.data.state
-            if not state.on or state.brightness == 0:
-                await self.coordinator.async_set_state(
-                    on=True,
-                    brightness=None if state.brightness else self.coordinator.last_brightness,
-                    transition_ms=transition_ms,
-                )
+        await self.coordinator.async_apply_preset(self.preset, transition_ms=transition_ms)
+        state = self.coordinator.data.state
+        if not state.on or state.brightness == 0:
+            await self.coordinator.async_set_state(
+                on=True,
+                brightness=None if state.brightness else self.coordinator.last_brightness,
+                transition_ms=transition_ms,
+            )

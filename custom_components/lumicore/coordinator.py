@@ -55,11 +55,11 @@ class LumicoreData:
 class LumicoreCoordinator(DataUpdateCoordinator[LumicoreData]):
     """Reads a device and changes it.
 
-    Entities read `data` and change the device only with the methods below. They hold `lock` for the
-    whole action, also if it is a single change:
+    Entities read `data` and change the device only with the methods below. `LumicoreEntity` holds
+    `lock` for the whole action, and whoever else calls one of them must do that too:
 
-        async with self.coordinator.lock:
-            await self.coordinator.async_set_state(on=True)
+        async with coordinator.lock:
+            await coordinator.async_set_state(on=True)
 
     So no other action comes in between, and a refresh cannot bring back what it has read before
     the change. Do not ask for a refresh while you hold it.

@@ -98,8 +98,7 @@ class LumicorePalette(LumicoreSegmentEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Set the parameter, and leave the others as they are."""
         slug = self._slugs[option]
-        async with self.coordinator.lock:
-            # An action before this one may have changed the effect or the layout.
-            if (key := self._key) is None:
-                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_palette")
-            await self.coordinator.async_set_segment(self.index, params={key: slug})
+        # An action before this one may have changed the effect or the layout.
+        if (key := self._key) is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_palette")
+        await self.coordinator.async_set_segment(self.index, params={key: slug})

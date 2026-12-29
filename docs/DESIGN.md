@@ -236,8 +236,8 @@ hacs.json  README.md  LICENSE  docs/DESIGN.md
 
 - **`client/`** has the only HTTP and WebSocket code. It gets HA's shared aiohttp session, uses typed dataclasses, and raises its own errors.
 - **`coordinator.py`** has one `DataUpdateCoordinator` per device. It owns the connection of §6, and hands every change to the entities with `async_set_updated_data`.
-  Its `data` is never changed, only replaced. Entities change the device only through its methods, and hold its `lock` for the whole action (§4.3). A refresh holds it too, so it cannot bring back an older state.
-- **Lights hold the lock** around the whole call of HA, in `async_request_call`: for `toggle` and `brightness_step`, HA looks at the state before it calls `async_turn_on`.
+  Its `data` is never changed, only replaced. Entities change the device only through its methods, while its `lock` is held for the whole action (§4.3). A refresh holds it too, so it cannot bring back an older state.
+- **The base entity holds the lock** around the whole call of HA, in `async_request_call`: for `toggle` and `brightness_step`, HA looks at the state before it calls `async_turn_on`.
 - **Unique IDs** are made in `entity.py` from the keys of §2.
 - **Texts** are in `translations/en.json`: `strings.json` is only for integrations in HA itself.
 - **The manifest** has `integration_type: device`, `iot_class: local_push`, no `requirements`, and a `version`, which custom integrations need.

@@ -1,5 +1,6 @@
 """Relays as switches."""
 
+import asyncio
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -121,3 +122,13 @@ async def test_relays_come_and_go(
     assert get(hass).state == STATE_ON
     assert get(hass).name == "Shelf Pump"
     assert hass.states.async_entity_ids(SWITCH_DOMAIN) == [ENTITY]
+
+
+async def test_toggle_twice(hass: HomeAssistant, entry: MockConfigEntry, client: AsyncMock) -> None:
+    """The second one sees what the first one has changed, although both wait at the same time."""
+    await setup(hass, entry)
+    async with entry.runtime_data.lock:
+        waiting = [asyncio.create_task(switch(hass, "toggle")) for _ in range(2)]
+        await asyncio.sleep(0.01)
+    await asyncio.gather(*waiting)
+    assert [each.args for each in client.set_relay.await_args_list] == [(1, True), (1, False)]

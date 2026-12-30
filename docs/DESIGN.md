@@ -7,7 +7,7 @@
 that work like those of any other light. No cloud, no token, no YAML.
 
 The firmware is in `andyshinn/lumicore`. Its `docs/DESIGN.md` is the source of truth for device behaviour; "FW §n" refers to
-that file. The HTTP API is in `api/` of `lumicore-spec`. "HA" is Home Assistant.
+that file. The HTTP API is in `api/` of `lumicore-spec`: file names such as `api/presets.md` are from there. "HA" is Home Assistant.
 
 Claims marked **(unverified)** are assumptions that a milestone must confirm.
 
@@ -21,25 +21,25 @@ All were agreed with the user on 2026-12-28.
 |---|---|---|
 | D1 | **A custom integration, not an app.** Installed from HA's Marketplace, which was HACS until HA 2026.11. | Devices and entities come from integrations. Apps (once "add-ons") are programs next to HA, and need HA OS. |
 | D2 | **A public GitHub repository from the start.** The user tries it first, as a custom repository; the catalogue comes later. | The Marketplace installs only from public repositories. |
-| D3 | **No token in the first version.** So no firmware install, restart, device config or script upload. | Light, presets and relays are open (FW D10). Pairing (FW §6.9) is not built. |
+| D3 | **No token in the first version.** So no firmware install, restart, device config or script upload. | Light, presets and relays are open (FW D10). The firmware has pairing since (`api/pairing.md`), so a later version can get the token with a press of the button. |
 | D4 | **Live over `/ws`**, with HTTP for changes and lists. | Changes from the app or CLI show within a moment. |
 | D5 | **The device light always exists.** With one segment it has everything. With several it keeps power and overall brightness, and each segment gets a light. | An automation for on/off and brightness survives a new layout. |
 | D6 | **The firmware gets power and brightness for each segment**, and the design assumes them. | Otherwise a segment cannot be a light (§8). |
 | D7 | **Choosing a colour selects the effect Solid** and sets its colour. | It is the only built-in effect with a colour. |
-| D8 | **Presets are scenes.** | The firmware does not remember which preset is active (FW §6.7), and a scene has no state either. |
+| D8 | **Presets are scenes.** | The firmware does not remember which preset is active (`api/presets.md`), and a scene has no state either. |
 | D9 | **Palettes are selects, manual relays are switches.** | |
 | D10 | **Effect parameters are set with an action**, not with entities. | They change with the effect, so most entities would be unavailable most of the time. |
 | D11 | **Telemetry sensors are off by default** and written less often than they arrive. | Telemetry comes every 2 s, which would fill HA's database. |
 | D12 | **The device client is a module in this repository** without any import from HA. It becomes a PyPI package only for a move into HA itself. | One release per change. HA core requires a library on PyPI. |
 | D13 | **Turning on a segment while the device is off lights only that segment** (§4.3). | Otherwise the whole strip lights up for one segment. |
-| D14 | **A preset also turns the device on.** | A scene that shows nothing looks broken. The firmware itself leaves power alone. |
+| D14 | **A preset also turns the device on.** | A scene that shows nothing looks broken. The firmware itself leaves power alone, and every client does this (`api/presets.md`). |
 | D15 | **Oldest HA: 2026.11.** | The first with the Marketplace, and there are no users of older ones to keep. |
 | D16 | **No code for older firmware.** A device without the fields of §8 is refused, with a message that says to update it. | There is no firmware release yet, so nobody has an older one. |
 | D17 | **MIT licence, domain `lumicore`.** | Same as the firmware and the CLI. No integration in HA or in the default list of HACS has this domain (2026-12-28). |
 
 ### 1.1 Not in the first version
 
-- With the token, after pairing exists: firmware updates (`update` entity), restart, reauthentication.
+- With the token, from pairing: firmware updates (`update` entity), restart, reauthentication.
 - Identify: the firmware cannot do it over HTTP yet (§8).
 - Editing segment layouts, saving presets, palettes and scripts. The app and the CLI do that.
 - Entities for effect parameters, and a dashboard card.
@@ -62,8 +62,8 @@ One HA device for each Lumicore device, with its name, chip and firmware version
 | `binary_sensor` power limit active | Always, diagnostic | `<id>_power_limited` | Off |
 | `sensor` estimated current, frame rate, free memory, last restart | Always, diagnostic | `<id>_<key>` | Off |
 
-- `<id>` is the factory MAC (FW §6.1), so entities stay when the device is renamed or gets another address.
-- **Names.** The device light has the name of the device. A segment has its own name from the firmware, or "Segment 1" for index 0 if that is empty.
+- `<id>` is the factory MAC (`api/discovery.md`), so entities stay when the device is renamed or gets another address.
+- **Names.** The device light has the name of the device. A segment has its own name from the firmware, or "Segment 0" for index 0 if that is empty (`product/terms.md` in `lumicore-spec`). *(Decided on 2026-12-29. The code still counts from 1.)*
 - **Relays that follow the light** have no entity: the light is their switch. `light` or `manual` is in `mode` of `GET /relays`.
 - **Effect problem** is on while a segment has an `error`. The attribute `errors` has the name of each such segment and the text, because a failed script only looks like a dark strip.
 - **The select** is called "Palette" with one segment, and "Left palette" or "Segment 2 palette" with several. Names follow those of the device without a reload.
@@ -73,7 +73,7 @@ One HA device for each Lumicore device, with its name, chip and firmware version
 Presets, segments and relays can change at any time, also from the app.
 
 - **New ones appear at once**, without a reload.
-- **A deleted preset** is removed from HA. A renamed one is a new scene, because the name is its identity (FW §6.7).
+- **A deleted preset** is removed from HA. A renamed one is a new scene, because the name is its identity (`api/presets.md`).
 - **A segment that is gone** stays, but is unavailable. A preset can change the layout, so it may be back in an hour, and
   removing the entity would lose its area and name in HA. After a reload the user can delete it by hand.
 - **Back to one segment**, all segment lights are unavailable, also the first: the device light is the light of that segment again.
@@ -89,7 +89,7 @@ Presets, segments and relays can change at any time, also from the app.
   nothing else is asked.
 - **By address**, for networks without mDNS. The `id` comes from `GET /info`. A known device gets the address that was entered.
 - **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` and `GET /effects` must have what §8 asks for.
-  `api` in the TXT records must be `/api/v1`. Otherwise the device is not even asked.
+  If `api` in the TXT records is missing or not `/api/v1`, a warning says so, and the device is still tried (`api/discovery.md`). *(Decided on 2026-12-29. The code still refuses it.)*
 - **A new address** that mDNS announces for a known `id` is checked the same way, then stored, and the entry reloads.
 - **Reconfigure** changes the address by hand. A device with another `id` is refused.
 - **One entry per device.** The entry has host, port and `id`, and no secrets.
@@ -196,7 +196,7 @@ The device is small: one server task, few sockets, 4 places for `/ws`. HA takes 
 **Start.** `GET /info` checks the `id`. Then `/ws` connects, and brings state, segments and relays by itself. Then `/config` (for the device name, and it is open to read),
 `/effects`, `/palettes` and `/presets`, one after the other, and the schemas of the effects that run. After a lost connection all of it happens again. If something fails, Solid is missing (§8), or the state is not complete after 30 s, the attempt has failed.
 
-**While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (FW §6.8).
+**While connected**, each message replaces its part of the state. `changed` reads that list again. Unknown types, fields and paths are ignored (`api/live-state.md`).
 A known message that is wrong ends the connection with an error, because a part of the state would be missing.
 Messages are taken soon, and long work is done elsewhere: the client answers pings only while it waits for the next message, and the device drops who does not answer for 10 s.
 
@@ -245,7 +245,7 @@ custom_components/lumicore/
   __init__.py  manifest.json  translations/en.json  icons.json  services.yaml
   config_flow.py  coordinator.py  entity.py  services.py  diagnostics.py
   light.py  select.py  scene.py  switch.py  sensor.py  binary_sensor.py
-  brand/             # icon.png and icon@2x.png, from docs/brand/icon.svg by scripts/make-icons.sh
+  brand/             # icon.png and icon@2x.png, from docs/brand/icon.svg by scripts/make-icons.sh. To be replaced by the icon in product/logo.md of the spec
   client/            # no import from homeassistant
 tests/
   conftest.py        # a mocked client with the state of a device, for the tests of entities
@@ -282,7 +282,7 @@ see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI (`te
 | F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | In the local `main` of the firmware, not pushed. The user has judged the fades on a strip |
 | F3 | **A first release** | So that others can use this | None yet. The user wants to try 0.1.0 of the integration before it (2026-12-29) |
 | F4 | **Identify over HTTP**: the blink exists in the firmware, but no route starts it | A button, later | Not planned |
-| F5 | **Pairing** (`POST /pair`) | Updates, restart, later | Designed |
+| F5 | **Pairing** (`POST /pair`) | Updates, restart, later | Built, on the firmware's `main`. No release yet |
 
 F1 and F2 are needed on the board that H1 and H2 are tried with. F3 is needed before anybody but the user can use it.
 

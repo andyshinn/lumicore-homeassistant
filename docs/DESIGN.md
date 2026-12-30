@@ -87,6 +87,7 @@ Presets, segments and relays can change at any time, also from the app.
 
 - **Discovery.** The manifest asks for `_lumicore._tcp.local.`. `id` from the TXT records is the unique ID of the config entry. The user confirms, and
   nothing else is asked.
+- **Only after a restart of HA.** HA reads what to look for once at its start, and the Marketplace installs without a restart. So the README asks for one.
 - **By address**, for networks without mDNS. The `id` comes from `GET /info`. A known device gets the address that was entered.
 - **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` and `GET /effects` must have what §8 asks for.
   If `api` in the TXT records is missing or not `/api/v1`, a warning says so, and the device is still tried (`api/discovery.md`). *(Decided on 2026-12-29. The code still refuses it.)*

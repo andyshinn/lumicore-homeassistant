@@ -23,13 +23,14 @@ account for that.
 1. Go to **Settings > Marketplace** and select **Add from link** in the upper-right corner.
 2. Under **GitHub link**, enter `andyshinn/lumicore-homeassistant`, and select **Add**.
 3. Open **Lumicore** in the list and select **Install**.
-
-If Home Assistant asks for a restart under **Settings > System > Repairs**, do that before you go on.
+4. Restart Home Assistant, also if it does not ask for it. Only then it looks for Lumicore devices in the network.
 
 ## Add a device
 
 Home Assistant finds devices by itself. Under **Settings > Devices & services**, Lumicore devices are listed as discovered: select
 **Add** and confirm.
+
+A device with firmware that is too old is not listed. If you add it by its address, Home Assistant says so.
 
 If a device is not found, select **Add integration**, then **Lumicore**, and enter its address, such as `lumicore.local` or
 `192.168.1.40`. That is needed if the device is in another network, or if mDNS is off in its settings.

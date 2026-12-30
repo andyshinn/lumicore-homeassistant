@@ -23,7 +23,7 @@ from aiohttp import (
 )
 from yarl import URL
 
-from .errors import ApiError, BadAnswer, CannotConnect, InvalidValue, LiveFull
+from .errors import ApiError, BadAnswer, CannotConnect, InvalidValue, LiveFull, UnsupportedFirmware
 from .models import (
     Changed,
     DeviceInfo,
@@ -98,7 +98,12 @@ class LumicoreClient:
 
     async def get_segments(self) -> tuple[Segment, ...]:
         """All segments, by index."""
-        return _read_segments(await self._request("GET", "/segments"))
+        try:
+            return _read_segments(await self._request("GET", "/segments"))
+        except ApiError as err:
+            if err.status == 404:
+                raise UnsupportedFirmware("there are no segments") from err
+            raise
 
     async def get_relays(self) -> tuple[Relay, ...]:
         """All relays, by index, also those that follow the light."""

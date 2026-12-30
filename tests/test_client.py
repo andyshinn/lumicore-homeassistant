@@ -228,6 +228,16 @@ async def test_change_that_is_not_wanted_any_more(
     assert (await client.get_state()).on
 
 
+async def test_firmware_without_segments(device: FakeDevice, client: LumicoreClient) -> None:
+    """Early builds do not know `/segments`."""
+    device.next(fake.refuse(404, "not_found"))
+    with pytest.raises(UnsupportedFirmware):
+        await client.get_segments()
+    device.next(fake.refuse(500, "internal"))
+    with pytest.raises(ApiError):
+        await client.get_segments()
+
+
 async def test_pauses_grow(
     device: FakeDevice, client: LumicoreClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

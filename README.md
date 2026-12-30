@@ -1,6 +1,9 @@
 # Lumicore for Home Assistant
 
-<img src="docs/brand/icon.svg" alt="" width="96" align="right">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lumicore-symbol-dark.svg">
+  <img src="docs/brand/lumicore-symbol.svg" alt="" height="96" align="right">
+</picture>
 
 [Lumicore](https://github.com/andyshinn/lumicore) LED controllers in Home Assistant: power, brightness, colours, effects, palettes,
 presets and relays. Everything stays in your local network, without an account or a cloud.

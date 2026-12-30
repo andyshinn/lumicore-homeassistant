@@ -246,7 +246,7 @@ custom_components/lumicore/
   __init__.py  manifest.json  translations/en.json  icons.json  services.yaml
   config_flow.py  coordinator.py  entity.py  services.py  diagnostics.py
   light.py  select.py  scene.py  switch.py  sensor.py  binary_sensor.py
-  brand/             # icon.png and icon@2x.png, from docs/brand/icon.svg by scripts/make-icons.sh. To be replaced by the icon in product/logo.md of the spec
+  brand/             # icon.png and dark_icon.png, also @2x: the symbol of product/logo.md in the spec, copied to docs/brand/, by scripts/make-icons.sh
   client/            # no import from homeassistant
 tests/
   conftest.py        # a mocked client with the state of a device, for the tests of entities

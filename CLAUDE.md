@@ -15,7 +15,7 @@ uv run pytest              # some tests: uv run pytest tests/test_init.py -k ret
 uv run mypy                # strict, also for the tests
 uv run ruff check && uv run ruff format --check
 scripts/dev-ha.sh          # Home Assistant with this integration, to try things by hand
-scripts/make-icons.sh      # after a change of docs/brand/icon.svg
+scripts/make-icons.sh      # after a change of the symbols in docs/brand/
 ```
 
 CI runs the checks too, the tests also with the oldest Home Assistant that is supported, and `hassfest` and HACS.

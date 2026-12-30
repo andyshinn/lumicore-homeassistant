@@ -6,14 +6,14 @@
 presets and relays. Everything stays in your local network, without an account or a cloud.
 
 > [!WARNING]
-> **This is not usable yet.** The integration is written, but has only run with one real device, for a few minutes. It needs firmware that has
-> not been released: some of the changes it depends on are not even in the main branch.
+> **This is a first version for trying out.** It has only run with one real device, for a few minutes. The firmware that it needs is not
+> published yet: there is no release of it, and older builds are refused.
 > The plan is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What you need
 
 - Home Assistant 2026.11 or newer.
-- A Lumicore device in the same network, with the first release of the firmware or a newer one. Older builds are refused.
+- A Lumicore device in the same network, with firmware that has the effect Solid, and power and brightness for each segment.
 
 ## Install
 

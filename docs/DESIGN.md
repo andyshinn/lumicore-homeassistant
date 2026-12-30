@@ -278,9 +278,9 @@ see that the fake is still like it, with `LUMICORE_TEST_HOST` as in the CLI (`te
 
 | # | Change | For | State (2026-12-28) |
 |---|---|---|---|
-| F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | Merged into the local `main` of the firmware (4074e4d), not pushed |
-| F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | Built on `bb/segment-power-and-brightness-thr_vi3hvxjvd4`, not merged. Tried on a Dig2Go, but nobody has judged the fades yet |
-| F3 | **A first release** | So that others can use this | None yet |
+| F1 | **Effect Solid**: slug `solid`, `color`, and `taper` and `ends` for soft edges. Even over the whole segment by default | §4 | In the local `main` of the firmware, not pushed |
+| F2 | **Power and brightness of each segment**: `on` and `brightness` in the segment object, also in presets and in `/ws`. Multiplied with those of the device | §4 | In the local `main` of the firmware, not pushed. The user has judged the fades on a strip |
+| F3 | **A first release** | So that others can use this | None yet. The user wants to try 0.1.0 of the integration before it (2026-12-29) |
 | F4 | **Identify over HTTP**: the blink exists in the firmware, but no route starts it | A button, later | Not planned |
 | F5 | **Pairing** (`POST /pair`) | Updates, restart, later | Designed |
 
@@ -296,7 +296,7 @@ F1 and F2 are needed on the board that H1 and H2 are tried with. F3 is needed be
 | H1 | One light | Setup, connection, device light with one segment | Found by HA without typing. A change in the CLI shows in HA, and power, brightness, colour, effect and transition work from HA |
 | H2 | Segments | Segment lights, palettes, presets | A preset that changes the layout changes the lights in HA, without a reload |
 | H3 | The rest | Relays, action, sensors, diagnostics, README | The user has used it for a week, over restarts of HA, router and device |
-| H4 | Public | First release here, after that of the firmware. Later the Marketplace's catalogue | Somebody else installs it with only the README |
+| H4 | Public | Release for others, after the first one of the firmware. Later the Marketplace's catalogue | Somebody else installs it with only the README |
 
 ---
 

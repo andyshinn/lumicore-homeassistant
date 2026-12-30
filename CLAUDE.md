@@ -5,7 +5,7 @@ A Home Assistant integration for Lumicore LED controllers.
 `docs/DESIGN.md` is the source of truth for entities, behaviour and milestones. Read the sections you touch, and
 update it when a decision changes. The API of the device is the contract in `../lumicore-spec`: pages in `api/`, shapes in
 `api/openapi.yaml`. Its `README.md` says how to propose a change. The firmware is in `andyshinn/lumicore`, and `components/lc_http/src/http_api.cpp`
-is the code behind the API. This integration uses `on` and `brightness` of segments, which are still a proposal: branch `segment-power` of the spec.
+is the code behind the API.
 
 ## Commands
 

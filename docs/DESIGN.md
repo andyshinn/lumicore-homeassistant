@@ -89,7 +89,7 @@ Presets, segments and relays can change at any time, also from the app.
   nothing else is asked.
 - **By address**, for networks without mDNS. The `id` comes from `GET /info`. A known device gets the address that was entered.
 - **Before an address is stored**, `GET /info` must answer with the same `id`, because anybody can announce anything over mDNS, and `GET /segments` and `GET /effects` must have what §8 asks for.
-  `api` in the TXT records must be `/api/v1`. Otherwise the device is not even asked.
+  If `api` in the TXT records is missing or not `/api/v1`, a warning says so, and the device is still tried (`api/discovery.md`). *(Decided on 2026-12-29. The code still refuses it.)*
 - **A new address** that mDNS announces for a known `id` is checked the same way, then stored, and the entry reloads.
 - **Reconfigure** changes the address by hand. A device with another `id` is refused.
 - **One entry per device.** The entry has host, port and `id`, and no secrets.
